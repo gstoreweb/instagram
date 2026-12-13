@@ -139,11 +139,16 @@ def pick_product(cfg: dict, posted: set[str]) -> dict:
     def ok(prod: dict | None, from_list: bool) -> bool:
         if not prod or prod["url"] in posted:
             return False
-        if from_list:
-            return True  # ručno izabrane objavljujemo bez dodatnih filtera
-        if only_stock and not prod["in_stock"]:
+        if not from_list:  # ručno izabrane objavljujemo bez ovih filtera
+            if only_stock and not prod["in_stock"]:
+                return False
+            if any(w in prod["name"].lower() for w in ignore):
+                return False
+        prod["_img"] = load_valid_image(prod["image"])
+        if prod["_img"] is None:
+            log(f"Preskačem (nema prave slike): {prod['url']}")
             return False
-        return not any(w in prod["name"].lower() for w in ignore)
+        return True
 
     # 1) Ručno izabrani proizvodi imaju prednost (jedan URL po redu)
     if PICKS_FILE.exists():
@@ -224,6 +229,29 @@ def download_image(url: str) -> Image.Image:
     r = requests.get(url, headers=UA, timeout=60)
     r.raise_for_status()
     return Image.open(io.BytesIO(r.content)).convert("RGBA")
+
+
+PLACEHOLDER_WORDS = ("no-image", "noimage", "no_image", "placeholder", "default", "nema-slike", "logo")
+
+
+def load_valid_image(url: str) -> Image.Image | None:
+    """Vrati sliku proizvoda ili None ako slike nema / nije prava slika proizvoda."""
+    if not url or any(w in url.lower().rsplit("/", 1)[-1] for w in PLACEHOLDER_WORDS):
+        return None
+    try:
+        img = download_image(url)
+    except Exception:
+        return None
+    if min(img.size) < 300:
+        return None  # premala slika
+    rgb = Image.new("RGB", img.size, "white")
+    rgb.paste(img, mask=img.getchannel("A"))
+    r_, g_, b_ = rgb.split()
+    mn = ImageChops.darker(ImageChops.darker(r_, g_), b_)
+    content = sum(mn.point(lambda v: 255 if v < 235 else 0).histogram()[255:]) / (img.width * img.height)
+    if content < 0.03:
+        return None  # skoro prazna (bela) slika
+    return img
 
 
 def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
@@ -576,11 +604,14 @@ def main() -> None:
         prod = fetch_product(args.url)
         if not prod:
             raise SystemExit(f"Ne mogu da pročitam proizvod: {args.url}")
+        prod["_img"] = load_valid_image(prod["image"])
+        if prod["_img"] is None:
+            raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {args.url}")
     else:
         prod = pick_product(cfg, posted)
 
     caption = build_caption(cfg, prod)
-    img = download_image(prod["image"])
+    img = prod["_img"]
     slug = re.sub(r"[^a-z0-9-]", "", prod["url"].rstrip("/").rsplit("/", 1)[-1].lower())[:60] or "proizvod"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     feed_path = MEDIA_DIR / f"{stamp}-{slug}-post.jpg"
