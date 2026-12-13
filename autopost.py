@@ -600,7 +600,7 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
         y += 240
 
     brand, cat, model = split_name(prod)
-    logo = white_logo(prod.get("brand", "")) if brand else None
+    logo = None  # logotipovi brendova se ne koriste: ime brenda uvek BOLD velikim slovima
     if logo:
         max_w, max_h = W - 2 * M - logo_box - 60, 105
         sc = min(max_w / logo.width, max_h / logo.height)
