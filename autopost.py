@@ -344,7 +344,7 @@ def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
     # maska "skoro belo" (255) / ostalo (0)
     r_, g_, b_ = rgb.split()
     mn = ImageChops.darker(ImageChops.darker(r_, g_), b_)
-    mask = mn.point(lambda v: 255 if v >= 236 else 0)
+    mask = mn.point(lambda v: 255 if v >= 247 else 0)
     # popuni belo povezano sa ivicom -> 128
     for x in list(range(0, w, 4)) + [w - 1]:
         for y in (0, h - 1):
