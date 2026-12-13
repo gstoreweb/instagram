@@ -95,6 +95,15 @@ class MetaParser(HTMLParser):
             self.meta[key] = html.unescape(a["content"] or "").strip()
 
 
+NO_BRAND = {"nedefinisan", "nedefinisano", "nedefinisana", "undefined", "unknown", "n/a", "-", "bez brenda", "ostalo"}
+
+
+def clean_brand(b: str) -> str:
+    """Brend 'Nedefinisan' i slično = bez brenda (ni logo ni tekst na slici)."""
+    b = (b or "").strip()
+    return "" if b.lower() in NO_BRAND else b
+
+
 def fetch_product(url: str) -> dict | None:
     r = requests.get(url, headers=UA, timeout=30)
     if r.status_code != 200:
@@ -119,7 +128,7 @@ def fetch_product(url: str) -> dict | None:
         "name": name,
         "description": m.get("og:description") or m.get("description") or "",
         "image": image,
-        "brand": m.get("product:brand", ""),
+        "brand": clean_brand(m.get("product:brand", "")),
         "in_stock": m.get("product:availability", "").lower() in ("in stock", "instock", "available for order"),
     }
 
