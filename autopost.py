@@ -106,7 +106,15 @@ def fetch_product(url: str) -> dict | None:
     image = m.get("og:image", "").strip()
     if not name or not image:
         return None
+    def num(k):
+        try:
+            return int(float(m.get(k, "").replace(",", ".")))
+        except ValueError:
+            return None
+    price, sale = num("product:price:amount"), num("product:sale_price:amount")
     return {
+        "price": sale or price,
+        "old_price": price if (sale and price and sale < price) else None,
         "url": m.get("og:url") or url,
         "name": name,
         "description": m.get("og:description") or m.get("description") or "",
@@ -132,17 +140,38 @@ def random_product_urls(n_sitemaps: int = 3) -> list[str]:
     return urls
 
 
-def pick_product(cfg: dict, posted: set[str]) -> dict:
+def list_urls(path: str, pages: int) -> list[str]:
+    """Linkovi artikala sa liste na sajtu (sortirano po najnovijem)."""
+    sess = requests.Session()
+    sess.headers.update(UA)
+    sess.get(SITE + "/sortiranje/news", timeout=30)  # sajt pamti sortiranje u sesiji
+    urls: list[str] = []
+    for page in range(1, pages + 1):
+        r = sess.get(f"{SITE}{path}?page={page}", timeout=30)
+        if r.status_code != 200:
+            break
+        found = re.findall(r'https://www\.gstore\.rs/artikal/[a-z0-9-]+', r.text)
+        new = [u for u in dict.fromkeys(found) if u not in urls]
+        if not new:
+            break
+        urls += new
+    return urls
+
+
+def pick_product(cfg: dict, posted: set[str], kind: str) -> dict:
+    """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
 
-    def ok(prod: dict | None, from_list: bool) -> bool:
+    def ok(prod: dict | None, from_list: bool, need_sale: bool = False) -> bool:
         if not prod or prod["url"] in posted:
             return False
         if not from_list:  # ručno izabrane objavljujemo bez ovih filtera
             if only_stock and not prod["in_stock"]:
                 return False
             if any(w in prod["name"].lower() for w in ignore):
+                return False
+            if need_sale and not prod["old_price"]:
                 return False
         prod["_img"] = load_valid_image(prod["image"])
         if prod["_img"] is None:
@@ -162,22 +191,47 @@ def pick_product(cfg: dict, posted: set[str]) -> dict:
                 return prod
             log(f"Preskačem (ne mogu da pročitam ili je već objavljen): {u}")
 
-    # 2) Nasumično sa sajta
-    tried = 0
-    for u in random_product_urls():
-        if u in posted:
-            continue
-        tried += 1
-        if tried > 80:
-            break
+    def try_urls(urls: list[str], need_sale: bool, label: str, limit: int = 60) -> dict | None:
+        tried = 0
+        for u in urls:
+            if u in posted:
+                continue
+            tried += 1
+            if tried > limit:
+                break
+            try:
+                prod = fetch_product(u)
+            except requests.RequestException:
+                continue
+            if ok(prod, False, need_sale):
+                log(f"Izabran proizvod ({label}): {u}")
+                return prod
+            time.sleep(0.3)
+        return None
+
+    # 2) Akcija ili najnoviji artikli, naizmenično
+    order = ["akcija", "novo"] if kind == "akcija" else ["novo", "akcija"]
+    for k in order:
         try:
-            prod = fetch_product(u)
-        except requests.RequestException:
-            continue
-        if ok(prod, False):
-            log(f"Izabran nasumičan proizvod: {u}")
+            if k == "akcija":
+                urls = list_urls("/akcija", 10)
+                random.shuffle(urls)
+                prod = try_urls(urls, True, "akcija")
+            else:
+                prod = try_urls(list_urls("/svi-artikli", 5), False, "najnovije")
+        except requests.RequestException as e:
+            log(f"Lista {k} nije dostupna: {e}")
+            prod = None
+        if prod:
+            prod["kind"] = "akcija" if prod["old_price"] else "novo"
             return prod
-        time.sleep(0.3)
+        log(f"Na listi '{k}' nema odgovarajućeg proizvoda, probam dalje.")
+
+    # 3) Rezerva: nasumično sa sajta
+    prod = try_urls(random_product_urls(), False, "nasumično", 80)
+    if prod:
+        prod["kind"] = "akcija" if prod["old_price"] else "novo"
+        return prod
     raise SystemExit("Nisam našao odgovarajući proizvod (na stanju, sa slikom, neobjavljen).")
 
 
@@ -186,6 +240,10 @@ def pick_product(cfg: dict, posted: set[str]) -> dict:
 def hashtag(word: str) -> str:
     w = re.sub(r"[^0-9a-zA-ZčćšžđČĆŠŽĐ]", "", word)
     return "#" + w.lower() if w else ""
+
+
+def fmt_price(v: int | None) -> str:
+    return f"{v:,}".replace(",", ".") + " RSD" if v else ""
 
 
 def build_caption(cfg: dict, prod: dict) -> str:
@@ -198,9 +256,16 @@ def build_caption(cfg: dict, prod: dict) -> str:
         tags.append(hashtag(prod["brand"]))
     tags += cfg.get("hashtagovi_uvek", [])
     tags = list(dict.fromkeys(t for t in tags if t))[:25]
+    if prod.get("old_price"):
+        cena = f"🔥 AKCIJA: {fmt_price(prod['price'])} (umesto {fmt_price(prod['old_price'])})"
+    elif prod.get("price"):
+        cena = f"💰 Cena: {fmt_price(prod['price'])}"
+    else:
+        cena = ""
     caption = cfg["opis_template"].format(
-        naziv=prod["name"], opis=desc, hashtagovi=" ".join(tags), link=prod["url"]
+        naziv=prod["name"], opis=desc, hashtagovi=" ".join(tags), link=prod["url"], cena=cena
     )
+    caption = re.sub(r"\n{3,}", "\n\n", caption)
     return caption[:2200]  # Instagram limit
 
 
@@ -469,11 +534,35 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
 
     bottom = H - (330 if story else 70)  # dno pilule
     pill_h = 96
-    paste_product(canvas, prod_img, (M, y + 50, W - M, bottom - pill_h - 50))
+    price_h = 110 if prod.get("price") else 0
+    paste_product(canvas, prod_img, (M, y + 50, W - M, bottom - pill_h - 40 - price_h))
+
+    d = ImageDraw.Draw(canvas)
+    # AKCIJA oznaka gore desno, ispod G Store logoa
+    if prod.get("old_price"):
+        af = font("Bold", 50)
+        t = cfg.get("akcija_natpis", "AKCIJA")
+        tw = d.textlength(t, font=af)
+        ax1, ay0 = W - M, (170 if story else 80) + logo_box + 25
+        ax0 = ax1 - tw - 64
+        d.rounded_rectangle([ax0, ay0, ax1, ay0 + 84], 18, fill=PILL)
+        d.text(((ax0 + ax1) / 2, ay0 + 42), t, font=af, fill=RED_EDGE, anchor="mm")
+    # cena iznad donje trake
+    if prod.get("price"):
+        pfont = font("Bold", 78)
+        base = bottom - pill_h - 30
+        d.text((M, base), fmt_price(prod["price"]), font=pfont, fill="white", anchor="ls")
+        if prod.get("old_price"):
+            of = font("Medium", 40)
+            ox = M + d.textlength(fmt_price(prod["price"]), font=pfont) + 28
+            ot = fmt_price(prod["old_price"])
+            d.text((ox, base - 6), ot, font=of, fill=(255, 215, 218), anchor="ls")
+            ow = d.textlength(ot, font=of)
+            d.line([ox, base - 20, ox + ow, base - 20], fill=(255, 215, 218), width=4)
 
     d = ImageDraw.Draw(canvas)
     pf = font("Medium", 31)
-    label = cfg.get("oznaka_dostupnosti", "Dostupno za preuzimanje")
+    label = cfg.get("oznaka_dostupnosti", "Dostupno za poručivanje")
     pw = int(d.textlength(label, font=pf)) + 170
     py0 = bottom - pill_h
     d.rounded_rectangle([M, py0, M + pw, bottom], pill_h // 2, fill=PILL)
@@ -607,8 +696,12 @@ def main() -> None:
         prod["_img"] = load_valid_image(prod["image"])
         if prod["_img"] is None:
             raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {args.url}")
+        prod["kind"] = "akcija" if prod["old_price"] else "novo"
     else:
-        prod = pick_product(cfg, posted)
+        last_kind = state["objave"][-1].get("tip") if state["objave"] else "akcija"
+        kind = "novo" if last_kind == "akcija" else "akcija"
+        log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
+        prod = pick_product(cfg, posted, kind)
 
     caption = build_caption(cfg, prod)
     img = prod["_img"]
@@ -640,6 +733,7 @@ def main() -> None:
         "vreme": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "url": prod["url"],
         "naziv": prod["name"],
+        "tip": prod.get("kind", "novo"),
         "post_id": post_id,
         "story_id": story_id,
     })
