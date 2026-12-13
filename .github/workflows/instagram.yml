@@ -5,6 +5,10 @@ on:
     # Svaki dan u 16:00 UTC (17h zimi / 18h leti po našem vremenu).
     # Skripta sama preskoči dan ako od poslednjeg posta nije prošlo ~2 dana.
     - cron: "0 16 * * *"
+  push:
+    # Jednokratni post: ubacite .json fajl u folder jednokratno/ (vidi jednokratno/PRIMER.txt)
+    paths:
+      - "jednokratno/*.json"
   workflow_dispatch:
     inputs:
       nacin:
@@ -16,6 +20,21 @@ on:
           - "objavi odmah"
       url:
         description: "(opciono) Link tačno određenog proizvoda sa gstore.rs"
+        required: false
+      natpis:
+        description: "(opciono, samo za ovaj post) Oznaka na slici, npr. NOVO ili -20%"
+        required: false
+      cena:
+        description: "(opciono, samo za ovaj post) Cena na slici, npr. 12990"
+        required: false
+      stara_cena:
+        description: "(opciono, samo za ovaj post) Stara precrtana cena"
+        required: false
+      opis:
+        description: "(opciono, samo za ovaj post) Tekst umesto opisa sa sajta"
+        required: false
+      dodatak:
+        description: "(opciono, samo za ovaj post) Tekst koji se dodaje ispod opisa"
         required: false
 
 permissions:
@@ -50,8 +69,15 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
           NACIN: ${{ github.event.inputs.nacin }}
           URL: ${{ github.event.inputs.url }}
+          NATPIS: ${{ github.event.inputs.natpis }}
+          CENA: ${{ github.event.inputs.cena }}
+          STARA_CENA: ${{ github.event.inputs.stara_cena }}
+          OPIS: ${{ github.event.inputs.opis }}
+          DODATAK: ${{ github.event.inputs.dodatak }}
+          EVENT: ${{ github.event_name }}
         run: |
           ARGS=""
+          if [ "$EVENT" = "push" ]; then ARGS="--jednokratno"; fi
           if [ "$NACIN" = "proba (ništa ne objavljuje)" ]; then ARGS="--dry-run"; fi
           if [ "$NACIN" = "objavi odmah" ]; then ARGS="--force"; fi
           python autopost.py $ARGS

@@ -247,10 +247,15 @@ def fmt_price(v: int | None) -> str:
 
 
 def build_caption(cfg: dict, prod: dict) -> str:
-    desc = re.sub(r"\s+", " ", prod["description"]).strip()
-    limit = int(cfg.get("max_duzina_opisa_proizvoda", 300))
-    if len(desc) > limit:
-        desc = desc[:limit].rsplit(" ", 1)[0].rstrip(",.;:-") + "…"
+    if prod.get("_opis"):  # jednokratni opis za ovaj post
+        desc = prod["_opis"].strip()
+    else:
+        desc = re.sub(r"\s+", " ", prod["description"]).strip()
+        limit = int(cfg.get("max_duzina_opisa_proizvoda", 300))
+        if len(desc) > limit:
+            desc = desc[:limit].rsplit(" ", 1)[0].rstrip(",.;:-") + "…"
+    if prod.get("_dodatak"):
+        desc += "\n\n" + prod["_dodatak"].strip()
     tags = []
     if prod.get("brand"):
         tags.append(hashtag(prod["brand"]))
@@ -539,9 +544,12 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
 
     d = ImageDraw.Draw(canvas)
     # AKCIJA oznaka gore desno, ispod G Store logoa
-    if prod.get("old_price"):
+    badge = prod.get("_natpis") or (cfg.get("akcija_natpis", "AKCIJA") if prod.get("old_price") else "")
+    if badge:
         af = font("Bold", 50)
-        t = cfg.get("akcija_natpis", "AKCIJA")
+        t = badge
+        while d.textlength(t, font=af) > 290 and af.size > 24:
+            af = font("Bold", af.size - 4)
         tw = d.textlength(t, font=af)
         ax1, ay0 = W - M, (170 if story else 80) + logo_box + 25
         ax0 = ax1 - tw - 64
@@ -581,6 +589,8 @@ def save_jpeg(img: Image.Image, path: Path) -> None:
 # ---------------------------------------------------------------- git (javni link za slike)
 
 def git(*args: str) -> str:
+    if args and args[0] == "push":  # povuci eventualne novije izmene pre slanja
+        subprocess.run(["git", "pull", "--rebase", "-q"], cwd=ROOT, check=False, capture_output=True)
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
 
 
@@ -667,61 +677,63 @@ def refresh_instagram_token() -> None:
 
 # ---------------------------------------------------------------- main
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--force", action="store_true", help="objavi odmah, ignoriši razmak")
-    ap.add_argument("--dry-run", action="store_true", help="ne objavljuj ništa, samo napravi slike i tekst")
-    ap.add_argument("--url", default=os.environ.get("URL") or None,
-                    help="objavi baš ovaj proizvod (URL sa gstore.rs)")
-    args = ap.parse_args()
+JOBS_DIR = ROOT / "jednokratno"
 
-    if not args.dry_run:
-        refresh_instagram_token()
 
-    cfg = load_json(CONFIG_FILE, {})
-    state = load_json(STATE_FILE, {"objave": []})
-    posted = {o["url"] for o in state["objave"]}
+def to_int(v) -> int | None:
+    if v in (None, ""):
+        return None
+    digits = re.sub(r"[^0-9]", "", str(v).split(",")[0])
+    return int(digits) if digits else None
 
-    if state["objave"] and not (args.force or args.dry_run or args.url):
-        last = datetime.fromisoformat(state["objave"][-1]["vreme"])
-        gap = timedelta(hours=float(cfg.get("razmak_izmedju_postova_sati", 46)))
-        if datetime.now(timezone.utc) - last < gap:
-            log(f"Poslednja objava {last:%d.%m. %H:%M} UTC, još nije vreme. Preskačem.")
-            return
 
-    if args.url:
-        prod = fetch_product(args.url)
-        if not prod:
-            raise SystemExit(f"Ne mogu da pročitam proizvod: {args.url}")
-        prod["_img"] = load_valid_image(prod["image"])
-        if prod["_img"] is None:
-            raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {args.url}")
-        prod["kind"] = "akcija" if prod["old_price"] else "novo"
-    else:
-        last_kind = state["objave"][-1].get("tip") if state["objave"] else "akcija"
-        kind = "novo" if last_kind == "akcija" else "akcija"
-        log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
-        prod = pick_product(cfg, posted, kind)
+def apply_overrides(prod: dict, job: dict) -> dict:
+    """Jednokratne izmene koje važe samo za ovaj post."""
+    if job.get("opis"):
+        prod["_opis"] = job["opis"]
+    if job.get("dodatak"):
+        prod["_dodatak"] = job["dodatak"]
+    if job.get("natpis"):
+        prod["_natpis"] = job["natpis"]
+    if to_int(job.get("cena")):
+        prod["price"] = to_int(job["cena"])
+        prod["old_price"] = to_int(job.get("stara_cena"))
+    elif to_int(job.get("stara_cena")):
+        prod["old_price"] = to_int(job["stara_cena"])
+    if job.get("naziv"):
+        prod["name"] = job["naziv"]
+    return prod
 
+
+def load_product(url: str) -> dict:
+    prod = fetch_product(url)
+    if not prod:
+        raise SystemExit(f"Ne mogu da pročitam proizvod: {url}")
+    prod["_img"] = load_valid_image(prod["image"])
+    if prod["_img"] is None:
+        raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {url}")
+    prod["kind"] = "akcija" if prod["old_price"] else "novo"
+    return prod
+
+
+def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_files: list[Path] = ()) -> bool:
     caption = build_caption(cfg, prod)
     img = prod["_img"]
     slug = re.sub(r"[^a-z0-9-]", "", prod["url"].rstrip("/").rsplit("/", 1)[-1].lower())[:60] or "proizvod"
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     feed_path = MEDIA_DIR / f"{stamp}-{slug}-post.jpg"
     story_path = MEDIA_DIR / f"{stamp}-{slug}-story.jpg"
     save_jpeg(render(prod, img, cfg, story=False), feed_path)
     save_jpeg(render(prod, img, cfg, story=True), story_path)
 
     log("\n--- OPIS POSTA ---\n" + caption + "\n------------------")
-    if args.dry_run:
+    if dry_run:
         log(f"Probni rad: slike su u {feed_path} i {story_path}. Ništa nije objavljeno.")
-        return
+        return True
 
     urls = publish_media_to_repo([feed_path, story_path], f"Slike za Instagram: {prod['name']}")
-
     post_id = ig_publish(image_url=urls[feed_path], caption=caption)
     log(f"Post objavljen (id {post_id}).")
-
     story_id = None
     try:
         story_id = ig_publish(image_url=urls[story_path], media_type="STORIES")
@@ -733,7 +745,7 @@ def main() -> None:
         "vreme": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "url": prod["url"],
         "naziv": prod["name"],
-        "tip": prod.get("kind", "novo"),
+        "tip": kind,
         "post_id": post_id,
         "story_id": story_id,
     })
@@ -741,8 +753,74 @@ def main() -> None:
     git("add", STATE_FILE.name)
     git("commit", "-m", f"Objavljeno: {prod['name']}")
     git("push")
-    if story_id is None:
-        sys.exit(1)  # da GitHub pošalje mejl o grešci
+    return story_id is not None
+
+
+def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
+    """Obradi jednokratne zahteve iz foldera jednokratno/ (svaki .json je jedan post)."""
+    all_ok = True
+    for f in sorted(JOBS_DIR.glob("*.json")):
+        job = json.loads(f.read_text(encoding="utf-8"))
+        log(f"Jednokratni post: {f.name} -> {job.get('url')}")
+        test = dry_run or bool(job.get("proba"))
+        try:
+            prod = apply_overrides(load_product(job["url"]), job)
+            ok = publish(prod, cfg, state, test, "jednokratno")
+        except SystemExit as e:
+            log(f"GREŠKA za {f.name}: {e}")
+            ok = False
+        all_ok &= ok
+        if not dry_run:  # zahtev je obrađen, briše se da se nikad ne ponovi
+            git("rm", "-q", str(f.relative_to(ROOT)))
+            git("commit", "-q", "-m", f"Jednokratni post obrađen: {f.name}")
+            git("push")
+    return all_ok
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--force", action="store_true", help="objavi odmah, ignoriši razmak")
+    ap.add_argument("--dry-run", action="store_true", help="ne objavljuj ništa, samo napravi slike i tekst")
+    ap.add_argument("--url", default=os.environ.get("URL") or None,
+                    help="objavi baš ovaj proizvod (URL sa gstore.rs)")
+    ap.add_argument("--jednokratno", action="store_true", help="obradi zahteve iz foldera jednokratno/")
+    args = ap.parse_args()
+
+    if not args.dry_run:
+        refresh_instagram_token()
+
+    cfg = load_json(CONFIG_FILE, {})
+    state = load_json(STATE_FILE, {"objave": []})
+    posted = {o["url"] for o in state["objave"]}
+    regular = [o for o in state["objave"] if o.get("tip") != "jednokratno"]
+
+    if args.jednokratno:
+        if not run_jobs(cfg, state, args.dry_run):
+            sys.exit(1)
+        return
+
+    if args.url:  # ručno pokretanje sa linkom i (opciono) jednokratnim detaljima
+        job = {k: os.environ.get(e, "") for k, e in
+               (("opis", "OPIS"), ("dodatak", "DODATAK"), ("natpis", "NATPIS"),
+                ("cena", "CENA"), ("stara_cena", "STARA_CENA"))}
+        prod = apply_overrides(load_product(args.url), job)
+        if not publish(prod, cfg, state, args.dry_run, "jednokratno"):
+            sys.exit(1)
+        return
+
+    if regular and not (args.force or args.dry_run):
+        last = datetime.fromisoformat(regular[-1]["vreme"])
+        gap = timedelta(hours=float(cfg.get("razmak_izmedju_postova_sati", 46)))
+        if datetime.now(timezone.utc) - last < gap:
+            log(f"Poslednja objava {last:%d.%m. %H:%M} UTC, još nije vreme. Preskačem.")
+            return
+
+    last_kind = regular[-1].get("tip") if regular else "akcija"
+    kind = "novo" if last_kind == "akcija" else "akcija"
+    log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
+    prod = pick_product(cfg, posted, kind)
+    if not publish(prod, cfg, state, args.dry_run, prod.get("kind", kind)):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

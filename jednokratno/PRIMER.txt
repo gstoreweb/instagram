@@ -1,0 +1,24 @@
+JEDNOKRATNI POST (vazi samo za taj jedan post, ne menja buduce automatske postove)
+
+Napravite novi fajl u ovom folderu, npr. jednokratno/2026-12-14-dron.json, sa sadrzajem:
+
+{
+  "url": "https://www.gstore.rs/artikal/dron-dji-mini-4-pro--rcn2",
+  "natpis": "NOVOGODIŠNJA PONUDA",
+  "cena": "84990",
+  "stara_cena": "95822",
+  "dodatak": "Samo do 31.12! Besplatna dostava.",
+  "proba": false
+}
+
+Sva polja osim "url" su opciona:
+- natpis      oznaka na slici gore desno (umesto AKCIJA)
+- cena        cena na slici i u opisu (inace cena sa sajta)
+- stara_cena  precrtana stara cena
+- opis        tekst umesto opisa sa sajta
+- dodatak     tekst koji se dodaje ispod opisa
+- naziv       naziv umesto naziva sa sajta
+- proba       true = samo napravi slike (Actions -> Artifacts), nista ne objavljuje
+
+Cim se fajl sacuva (Commit), post i Story se objave za par minuta, a fajl se automatski brise.
+Ovaj post ne pomera raspored automatskih postova na 2 dana.
