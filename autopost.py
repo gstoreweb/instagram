@@ -552,7 +552,8 @@ def wrap(draw, text: str, fnt, max_w: int, max_lines: int) -> list[str]:
     return lines
 
 
-def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, int, int, int]) -> None:
+def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, int, int, int]) -> int:
+    """Postavlja proizvod u box i vraca y gornje ivice vidljivog proizvoda."""
     x0, y0, x1, y1 = box
     p, ok = cutout(prod_img)
     if not ok:  # fotografija bez bele pozadine -> bela kartica
@@ -562,7 +563,7 @@ def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, in
         cx, cy = x0 + (x1 - x0 - cw) // 2, y0 + (y1 - y0 - ch) // 2
         ImageDraw.Draw(canvas).rounded_rectangle([cx, cy, cx + cw, cy + ch], 36, fill="white")
         canvas.paste(p, (cx + 30, cy + 30))
-        return
+        return cy
     scale = min((x1 - x0) / p.width, (y1 - y0) / p.height)
     p = p.resize((max(1, int(p.width * scale)), max(1, int(p.height * scale))), Image.LANCZOS)
     px, py = x0 + (x1 - x0 - p.width) // 2, y0 + (y1 - y0 - p.height) // 2
@@ -573,6 +574,8 @@ def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, in
     sh = sh.filter(ImageFilter.GaussianBlur(28))
     canvas.alpha_composite(sh)
     canvas.alpha_composite(p, (px, py))
+    bb = p.getchannel("A").getbbox()
+    return py + (bb[1] if bb else 0)
 
 
 def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.Image:
@@ -628,23 +631,22 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
     pill_h = 96
     price_h = 110 if show_price(prod) else 0
     badge = prod.get("_natpis") or (cfg.get("akcija_natpis", "AKCIJA") if prod.get("old_price") else "")
-    top = y + 50
-    if badge:  # proizvod ne sme da prekrije oznaku AKCIJA
-        top = max(top, (170 if story else 80) + logo_box + 25 + 84 + 30)
-    paste_product(canvas, prod_img, (M, top, W - M, bottom - pill_h - 40 - price_h))
+    badge_h, badge_gap = 84, 25
+    top = y + 50 + (badge_h + badge_gap if badge else 0)  # mesto za oznaku iznad proizvoda
+    prod_top = paste_product(canvas, prod_img, (M, top, W - M, bottom - pill_h - 40 - price_h))
 
     d = ImageDraw.Draw(canvas)
-    # AKCIJA oznaka gore desno, ispod G Store logoa
+    # AKCIJA (ili jednokratni natpis) centrirano, odmah iznad slike proizvoda
     if badge:
         af = font("Bold", 50)
         t = badge
-        while d.textlength(t, font=af) > 290 and af.size > 24:
+        while d.textlength(t, font=af) > 700 and af.size > 24:
             af = font("Bold", af.size - 4)
         tw = d.textlength(t, font=af)
-        ax1, ay0 = W - M, (170 if story else 80) + logo_box + 25
-        ax0 = ax1 - tw - 64
-        d.rounded_rectangle([ax0, ay0, ax1, ay0 + 84], 18, fill=PILL)
-        d.text(((ax0 + ax1) / 2, ay0 + 42), t, font=af, fill=RED_EDGE, anchor="mm")
+        ay0 = max(y + 50, prod_top - badge_gap - badge_h)
+        ax0, ax1 = W / 2 - tw / 2 - 40, W / 2 + tw / 2 + 40
+        d.rounded_rectangle([ax0, ay0, ax1, ay0 + badge_h], 18, fill=PILL)
+        d.text((W / 2, ay0 + badge_h / 2), t, font=af, fill=RED_EDGE, anchor="mm")
     # cena iznad donje trake (samo za artikle koji nisu na akciji)
     if show_price(prod):
         pfont = font("Bold", 78)
