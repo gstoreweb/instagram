@@ -202,10 +202,12 @@ def build_caption(cfg: dict, prod: dict) -> str:
 # ---------------------------------------------------------------- slike (G Store dizajn)
 
 FONTS = ROOT / "fonts"
-RED_CENTER = (244, 72, 82)
-RED_EDGE = (205, 8, 20)
-GREEN = (34, 197, 94)
+RED_CENTER = (247, 84, 94)   # boje uzete sa G Store primera
+RED_EDGE = (228, 8, 22)
+GREEN = (8, 236, 2)
 DARK = (17, 17, 17)
+PILL = (252, 252, 252)
+LOGO = ROOT / "assets" / "logo.png"
 
 
 def font(weight: str, size: int):
@@ -254,10 +256,18 @@ def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
     return img.crop(alpha.point(lambda v: 255 if v > 20 else 0).getbbox() or (0, 0, w, h)), True
 
 
-def red_background(W: int, H: int) -> Image.Image:
-    g = Image.radial_gradient("L").resize((int(W * 1.5), int(H * 1.5)))
-    g = g.crop(((g.width - W) // 2, (g.height - H) // 2, (g.width - W) // 2 + W, (g.height - H) // 2 + H))
-    g = g.point(lambda v: min(255, int(v * 1.6)))
+def red_background(W: int, H: int, cy: int | None = None, R: int = 640) -> Image.Image:
+    """Crvena pozadina sa svetlijim sjajem u sredini (kao na G Store objavama)."""
+    cy = H // 2 if cy is None else cy
+    k = 4
+    w, h = W // k, H // k
+    g = Image.new("L", (w, h))
+    px = g.load()
+    for yy in range(h):
+        for xx in range(w):
+            dist = ((xx * k - W / 2) ** 2 + (yy * k - cy) ** 2) ** 0.5 / R
+            px[xx, yy] = int(255 * min(1.0, dist) ** 0.8)
+    g = g.resize((W, H), Image.BICUBIC)
     return Image.composite(Image.new("RGB", (W, H), RED_EDGE), Image.new("RGB", (W, H), RED_CENTER), g)
 
 
@@ -319,9 +329,17 @@ def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, in
 def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.Image:
     W, H = (1080, 1920) if story else (1080, 1350)
     M = 80
-    canvas = red_background(W, H).convert("RGBA")
+    canvas = red_background(W, H, cy=int(H * 0.5)).convert("RGBA")
     d = ImageDraw.Draw(canvas)
     y = 80
+    # logo G Store gore desno, na beloj kartici
+    logo_box = 150
+    if LOGO.exists():
+        lx, ly = W - M - logo_box, (170 if story else 80)
+        d.rounded_rectangle([lx, ly, lx + logo_box, ly + logo_box], 30, fill=PILL)
+        lg = Image.open(LOGO).convert("RGBA")
+        lg.thumbnail((logo_box - 34, logo_box - 34), Image.LANCZOS)
+        canvas.alpha_composite(lg, (lx + (logo_box - lg.width) // 2, ly + (logo_box - lg.height) // 2))
     if story:
         y = 170
         bf = font("Bold", 64)
@@ -334,34 +352,34 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
 
     brand, cat, model = split_name(prod)
     if brand:
-        bfont = font("Bold", 118)
-        while d.textlength(brand, font=bfont) > W - 2 * M and bfont.size > 50:
+        bfont = font("Bold", 104)
+        while d.textlength(brand, font=bfont) > W - 2 * M - logo_box - 30 and bfont.size > 50:
             bfont = font("Bold", bfont.size - 6)
         d.text((M, y), brand, font=bfont, fill="white")
         y += int(bfont.size * 1.25)
     if cat:
-        cf = font("Regular", 44)
-        for line in wrap(d, cat, cf, W - 2 * M, 1):
+        cf = font("Medium", 42)
+        for line in wrap(d, cat, cf, 560, 1):
             d.text((M, y), line, font=cf, fill="white")
-            y += 60
-    mf = font("SemiBold", 48 if brand else 60)
-    for line in wrap(d, model, mf, W - 2 * M, 3):
+            y += 56
+    mf = font("Medium", 42) if brand else font("SemiBold", 56)
+    for line in wrap(d, model, mf, 560 if brand else W - 2 * M - logo_box - 30, 3):
         d.text((M, y), line, font=mf, fill="white")
         y += int(mf.size * 1.3)
 
     bottom = H - (330 if story else 70)  # dno pilule
-    pill_h = 92
+    pill_h = 96
     paste_product(canvas, prod_img, (M, y + 50, W - M, bottom - pill_h - 50))
 
     d = ImageDraw.Draw(canvas)
-    pf = font("Medium", 34)
+    pf = font("Medium", 31)
     label = cfg.get("oznaka_dostupnosti", "Dostupno za preuzimanje")
-    pw = int(d.textlength(label, font=pf)) + 130
+    pw = int(d.textlength(label, font=pf)) + 170
     py0 = bottom - pill_h
-    d.rounded_rectangle([M, py0, M + pw, bottom], pill_h // 2, fill="white")
-    d.ellipse([M + 38, py0 + pill_h // 2 - 14, M + 66, py0 + pill_h // 2 + 14], fill=GREEN)
-    d.text((M + 90, py0 + pill_h // 2), label, font=pf, fill=DARK, anchor="lm")
-    d.text((W - M, py0 + pill_h // 2), cfg.get("story_dno", "gstore.rs"), font=font("Bold", 54),
+    d.rounded_rectangle([M, py0, M + pw, bottom], pill_h // 2, fill=PILL)
+    d.ellipse([M + 40, py0 + pill_h // 2 - 13, M + 66, py0 + pill_h // 2 + 13], fill=GREEN)
+    d.text((M + 92, py0 + pill_h // 2), label, font=pf, fill=DARK, anchor="lm")
+    d.text((W - M, py0 + pill_h // 2), cfg.get("story_dno", "gstore.rs"), font=font("Medium", 50),
            fill="white", anchor="rm")
     return canvas.convert("RGB")
 
