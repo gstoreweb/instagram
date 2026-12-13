@@ -32,8 +32,8 @@ Aplikacija može da ostane u „Development“ režimu — radi za Vaše sopstve
 1. Otvorite **https://developers.facebook.com/tools/explorer**
 2. Desno u polju **Meta App** izaberite aplikaciju `GStore Autopost`.
 3. U **User or Page** izaberite **Get User Access Token**.
-4. U **Permissions** dodajte ovih 5 dozvola:
-   `pages_show_list`, `pages_read_engagement`, `instagram_basic`, `instagram_content_publish`, `business_management`
+4. U **Permissions** dodajte ovih 6 dozvola:
+   `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish`, `business_management`
 5. Kliknite **Generate Access Token**, u prozoru dozvolite pristup i **obavezno štiklirajte Vašu stranicu i Instagram nalog**.
 
 ### 3. Produžite token

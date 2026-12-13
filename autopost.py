@@ -701,6 +701,27 @@ def graph(method: str, path: str, **params):
     return data
 
 
+def fb_publish(cfg: dict, image_url: str, caption: str, story_url: str | None) -> tuple[str | None, str | None]:
+    """Isti post (i story) na Facebook stranicu. Greška ovde ne ruši Instagram objavu."""
+    page = str(cfg.get("facebook_page_id", "")).strip()
+    if not page or not cfg.get("objavi_i_na_facebook", True) or IG_API != "facebook":
+        return None, None
+    post_id = story_id = None
+    try:
+        post_id = graph("POST", f"{page}/photos", url=image_url, caption=caption).get("post_id")
+        log(f"Facebook post objavljen (id {post_id}).")
+    except SystemExit as e:
+        log(f"UPOZORENJE: Facebook post nije objavljen: {e}")
+    if story_url and cfg.get("facebook_story", True):
+        try:
+            photo = graph("POST", f"{page}/photos", url=story_url, published="false")["id"]
+            story_id = graph("POST", f"{page}/photo_stories", photo_id=photo).get("post_id")
+            log(f"Facebook story objavljen (id {story_id}).")
+        except SystemExit as e:
+            log(f"UPOZORENJE: Facebook story nije objavljen: {e}")
+    return post_id, story_id
+
+
 def ig_publish(**container_params) -> str:
     ig = os.environ["IG_USER_ID"].strip()
     cid = graph("POST", f"{ig}/media", **container_params)["id"]
@@ -815,6 +836,8 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
     except SystemExit as e:  # post je već gore; ne ponavljaj ga zbog greške na Story-ju
         log(f"UPOZORENJE: post je objavljen, ali Story nije: {e}")
 
+    fb_post, fb_story = fb_publish(cfg, urls[feed_path], caption, urls[story_path])
+
     state["objave"].append({
         "vreme": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "url": prod["url"],
@@ -822,12 +845,15 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
         "tip": kind,
         "post_id": post_id,
         "story_id": story_id,
+        "fb_post_id": fb_post,
+        "fb_story_id": fb_story,
     })
     save_state(state)
     git("add", STATE_FILE.name)
     git("commit", "-m", f"Objavljeno: {prod['name']}")
     git("push")
-    return story_id is not None
+    fb_ok = fb_post is not None or not cfg.get("objavi_i_na_facebook", True) or IG_API != "facebook"
+    return story_id is not None and fb_ok
 
 
 def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
