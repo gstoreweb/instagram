@@ -172,7 +172,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
 
-    def ok(prod: dict | None, from_list: bool, need_sale: bool = False) -> bool:
+    def ok(prod: dict | None, from_list: bool, need_sale: bool | None = False) -> bool:
         if not prod or prod["url"] in posted:
             return False
         if not from_list:  # ručno izabrane objavljujemo bez ovih filtera
@@ -181,6 +181,8 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
             if any(w in prod["name"].lower() for w in ignore):
                 return False
             if need_sale and not prod["old_price"]:
+                return False
+            if need_sale is None and prod["old_price"]:  # "najnovije": samo artikli koji NISU na akciji
                 return False
         prod["_img"] = load_valid_image(prod["image"])
         if prod["_img"] is None:
@@ -200,7 +202,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 return prod
             log(f"Preskačem (ne mogu da pročitam ili je već objavljen): {u}")
 
-    def try_urls(urls: list[str], need_sale: bool, label: str, limit: int = 60) -> dict | None:
+    def try_urls(urls: list[str], need_sale: bool | None, label: str, limit: int = 60) -> dict | None:
         tried = 0
         for u in urls:
             if u in posted:
@@ -230,7 +232,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 urls = list_urls("/svi-artikli", 5)
                 if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
                     random.shuffle(urls)
-                prod = try_urls(urls, False, "najnovije")
+                prod = try_urls(urls, None, "najnovije")
         except requests.RequestException as e:
             log(f"Lista {k} nije dostupna: {e}")
             prod = None
@@ -254,6 +256,11 @@ def hashtag(word: str) -> str:
     return "#" + w.lower() if w else ""
 
 
+def show_price(prod: dict) -> bool:
+    """Cena se prikazuje samo za artikle koji NISU na akciji (ili ako je ručno zadata)."""
+    return bool(prod.get("price")) and (not prod.get("old_price") or prod.get("_force_price", False))
+
+
 def fmt_price(v: int | None) -> str:
     return f"{v:,}".replace(",", ".") + " RSD" if v else ""
 
@@ -273,10 +280,12 @@ def build_caption(cfg: dict, prod: dict) -> str:
         tags.append(hashtag(prod["brand"]))
     tags += cfg.get("hashtagovi_uvek", [])
     tags = list(dict.fromkeys(t for t in tags if t))[:25]
-    if prod.get("old_price"):
+    if show_price(prod) and prod.get("old_price"):
         cena = f"🔥 AKCIJA: {fmt_price(prod['price'])} (umesto {fmt_price(prod['old_price'])})"
-    elif prod.get("price"):
+    elif show_price(prod):
         cena = f"💰 Cena: {fmt_price(prod['price'])}"
+    elif prod.get("old_price"):
+        cena = "🔥 AKCIJA! Pogledajte akcijsku cenu na www.gstore.rs"
     else:
         cena = ""
     caption = cfg["opis_template"].format(
@@ -615,12 +624,15 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
 
     bottom = H - (330 if story else 70)  # dno pilule
     pill_h = 96
-    price_h = 110 if prod.get("price") else 0
-    paste_product(canvas, prod_img, (M, y + 50, W - M, bottom - pill_h - 40 - price_h))
+    price_h = 110 if show_price(prod) else 0
+    badge = prod.get("_natpis") or (cfg.get("akcija_natpis", "AKCIJA") if prod.get("old_price") else "")
+    top = y + 50
+    if badge:  # proizvod ne sme da prekrije oznaku AKCIJA
+        top = max(top, (170 if story else 80) + logo_box + 25 + 84 + 30)
+    paste_product(canvas, prod_img, (M, top, W - M, bottom - pill_h - 40 - price_h))
 
     d = ImageDraw.Draw(canvas)
     # AKCIJA oznaka gore desno, ispod G Store logoa
-    badge = prod.get("_natpis") or (cfg.get("akcija_natpis", "AKCIJA") if prod.get("old_price") else "")
     if badge:
         af = font("Bold", 50)
         t = badge
@@ -631,8 +643,8 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
         ax0 = ax1 - tw - 64
         d.rounded_rectangle([ax0, ay0, ax1, ay0 + 84], 18, fill=PILL)
         d.text(((ax0 + ax1) / 2, ay0 + 42), t, font=af, fill=RED_EDGE, anchor="mm")
-    # cena iznad donje trake
-    if prod.get("price"):
+    # cena iznad donje trake (samo za artikle koji nisu na akciji)
+    if show_price(prod):
         pfont = font("Bold", 78)
         base = bottom - pill_h - 30
         d.text((M, base), fmt_price(prod["price"]), font=pfont, fill="white", anchor="ls")
@@ -793,6 +805,7 @@ def apply_overrides(prod: dict, job: dict) -> dict:
     if job.get("natpis"):
         prod["_natpis"] = job["natpis"]
     if to_int(job.get("cena")):
+        prod["_force_price"] = True
         prod["price"] = to_int(job["cena"])
         prod["old_price"] = to_int(job.get("stara_cena"))
     elif to_int(job.get("stara_cena")):
