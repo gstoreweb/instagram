@@ -333,19 +333,84 @@ def load_valid_image(url: str) -> Image.Image | None:
     return img
 
 
+_REMBG = None
+
+
+def ml_cutout(img: Image.Image) -> Image.Image | None:
+    """Uklanjanje pozadine pomoću AI modela (rembg). None ako nije dostupno."""
+    global _REMBG
+    try:
+        from rembg import new_session, remove
+        if _REMBG is None:
+            _REMBG = new_session("isnet-general-use")
+        rgb = Image.new("RGB", img.size, "white")
+        rgb.paste(img, mask=img.getchannel("A"))
+        return remove(rgb, session=_REMBG).convert("RGBA")
+    except Exception as e:  # model nije instaliran ili je pukao
+        log(f"Napomena: AI uklanjanje pozadine nije uspelo ({e}).")
+        return None
+
+
+def fill_small_holes(alpha: Image.Image, max_frac: float = 0.02) -> Image.Image:
+    """Popuni male providne rupe unutar proizvoda (da se crvena ne vidi kroz proizvod)."""
+    w, h = alpha.size
+    m = alpha.point(lambda v: 255 if v > 128 else 0)
+    outside = m.copy()
+    for x in range(0, w, 3):
+        for y in (0, h - 1):
+            if outside.getpixel((x, y)) == 0:
+                ImageDraw.floodfill(outside, (x, y), 128)
+    for y in range(0, h, 3):
+        for x in (0, w - 1):
+            if outside.getpixel((x, y)) == 0:
+                ImageDraw.floodfill(outside, (x, y), 128)
+    holes = outside.point(lambda v: 255 if v == 0 else 0)  # providno, a nije spolja
+    box = m.getbbox()
+    if not box or not holes.getbbox():
+        return alpha
+    obj_area = (box[2] - box[0]) * (box[3] - box[1])
+    # popuni svaku rupu manju od max_frac površine proizvoda
+    filled = alpha.copy()
+    hp = holes.load()
+    for y in range(0, h, 2):
+        for x in range(0, w, 2):
+            if hp[x, y] == 255:
+                before = holes.histogram()[255]
+                ImageDraw.floodfill(holes, (x, y), 100)
+                area = before - holes.histogram()[255]
+                if area < max_frac * obj_area:
+                    region = holes.point(lambda v: 255 if v == 100 else 0)
+                    filled.paste(255, mask=region)
+                ImageDraw.floodfill(holes, (x, y), 50)  # obeleži kao obrađeno
+    return filled
+
+
 def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
-    """Ukloni belu pozadinu sa slike proizvoda. Vraća (RGBA slika, uspelo)."""
+    """Ukloni pozadinu sa slike proizvoda. Vraća (RGBA slika, uspelo)."""
     img = img.convert("RGBA")
     a = img.getchannel("A")
     if a.getextrema()[0] < 250:  # već ima providnu pozadinu
         return img.crop(img.getbbox() or (0, 0, *img.size)), True
     w, h = img.size
+    out = ml_cutout(img)
+    if out is not None:
+        alpha = out.getchannel("A")
+        hist = alpha.histogram()
+        solid = sum(hist[200:])
+        unsure = sum(hist[30:200])
+        cover = solid / (w * h)
+        if 0.03 < cover < 0.97 and unsure < 0.25 * max(solid, 1):
+            alpha = fill_small_holes(alpha)
+            res = img.copy()
+            res.putalpha(alpha)
+            return res.crop(alpha.point(lambda v: 255 if v > 20 else 0).getbbox() or (0, 0, w, h)), True
+        log("AI maska nije pouzdana, proizvod ide na belu karticu.")
+        return img, False
+    # rezerva bez AI: ukloni samo čisto belo povezano sa ivicom
     rgb = img.convert("RGB")
-    # maska "skoro belo" (255) / ostalo (0)
     r_, g_, b_ = rgb.split()
     mn = ImageChops.darker(ImageChops.darker(r_, g_), b_)
-    mask = mn.point(lambda v: 255 if v >= 247 else 0)
-    # popuni belo povezano sa ivicom -> 128
+    mask = mn.point(lambda v: 255 if v >= 250 else 0)
     for x in list(range(0, w, 4)) + [w - 1]:
         for y in (0, h - 1):
             if mask.getpixel((x, y)) == 255:
@@ -355,10 +420,9 @@ def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
             if mask.getpixel((x, y)) == 255:
                 ImageDraw.floodfill(mask, (x, y), 128)
     bg = mask.point(lambda v: 255 if v == 128 else 0)
-    ratio = sum(bg.histogram()[255:]) / (w * h)
-    if ratio < 0.08:
-        return img, False  # slika nema belu pozadinu
-    alpha = Image.eval(bg, lambda v: 255 - v).filter(ImageFilter.GaussianBlur(1.2))
+    if sum(bg.histogram()[255:]) / (w * h) < 0.08:
+        return img, False
+    alpha = fill_small_holes(Image.eval(bg, lambda v: 255 - v)).filter(ImageFilter.GaussianBlur(1.0))
     img.putalpha(alpha)
     return img.crop(alpha.point(lambda v: 255 if v > 20 else 0).getbbox() or (0, 0, w, h)), True
 
@@ -775,6 +839,15 @@ def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
         try:
             prod = apply_overrides(load_product(job["url"]), job)
             ok = publish(prod, cfg, state, test, "jednokratno")
+            if ok and test and not dry_run:  # proba: slike u folder proba/ da se pregledaju
+                pdir = ROOT / "proba"
+                pdir.mkdir(exist_ok=True)
+                for old in pdir.glob("*.jpg"):
+                    old.unlink()
+                for m in sorted(MEDIA_DIR.glob("*.jpg"))[-2:]:
+                    m.rename(pdir / m.name)
+                git("add", "-A", "proba")
+                git("commit", "-q", "-m", f"Proba slike: {prod['name']}")
         except SystemExit as e:
             log(f"GREŠKA za {f.name}: {e}")
             ok = False

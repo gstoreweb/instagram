@@ -54,6 +54,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: AI model za uklanjanje pozadine (keš)
+        uses: actions/cache@v4
+        with:
+          path: ~/.rembg
+          key: rembg-isnet-general-use
+
       - name: Instalacija
         run: |
           sudo apt-get install -y -qq fonts-dejavu-core >/dev/null
