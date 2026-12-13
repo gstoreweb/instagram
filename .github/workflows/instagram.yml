@@ -93,5 +93,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: slike
-          path: media/*.jpg
+          path: izlaz/*.jpg
           if-no-files-found: ignore

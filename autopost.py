@@ -24,6 +24,7 @@ import io
 import json
 import os
 import random
+import shutil
 import re
 import subprocess
 import sys
@@ -39,7 +40,8 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_FILE = ROOT / "config.json"
 STATE_FILE = ROOT / "objavljeno.json"
 PICKS_FILE = ROOT / "izabrani_proizvodi.txt"
-MEDIA_DIR = ROOT / "media"
+MEDIA_DIR = ROOT / "media"   # slike objavljenih postova (javni link za Instagram)
+OUT_DIR = ROOT / "izlaz"     # slike samo ovog pokretanja (za pregled)
 
 SITE = "https://www.gstore.rs"
 SITEMAP = SITE + "/sitemap.xml"
@@ -831,17 +833,25 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
     img = prod["_img"]
     slug = re.sub(r"[^a-z0-9-]", "", prod["url"].rstrip("/").rsplit("/", 1)[-1].lower())[:60] or "proizvod"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    feed_path = MEDIA_DIR / f"{stamp}-{slug}-post.jpg"
-    story_path = MEDIA_DIR / f"{stamp}-{slug}-story.jpg"
-    save_jpeg(render(prod, img, cfg, story=False), feed_path)
-    save_jpeg(render(prod, img, cfg, story=True), story_path)
+    # slike ovog pokretanja idu u izlaz/ (samo one se vide u Artifacts -> slike)
+    OUT_DIR.mkdir(exist_ok=True)
+    for old in OUT_DIR.glob("*.jpg"):
+        old.unlink()
+    feed_out = OUT_DIR / f"{stamp}-{slug}-post.jpg"
+    story_out = OUT_DIR / f"{stamp}-{slug}-story.jpg"
+    save_jpeg(render(prod, img, cfg, story=False), feed_out)
+    save_jpeg(render(prod, img, cfg, story=True), story_out)
 
     log("\n--- OPIS POSTA ---\n" + caption + "\n------------------")
     if dry_run:
-        log(f"Probni rad: slike su u {feed_path} i {story_path}. Ništa nije objavljeno.")
+        log(f"Probni rad: slike su u {feed_out.name} i {story_out.name} (Artifacts -> slike). Ništa nije objavljeno.")
         return True
 
     check_secrets()
+    MEDIA_DIR.mkdir(exist_ok=True)
+    feed_path, story_path = MEDIA_DIR / feed_out.name, MEDIA_DIR / story_out.name
+    shutil.copy(feed_out, feed_path)
+    shutil.copy(story_out, story_path)
     urls = publish_media_to_repo([feed_path, story_path], f"Slike za Instagram: {prod['name']}")
     post_id = ig_publish(image_url=urls[feed_path], caption=caption)
     log(f"Post objavljen (id {post_id}).")
@@ -887,8 +897,8 @@ def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
                 pdir.mkdir(exist_ok=True)
                 for old in pdir.glob("*.jpg"):
                     old.unlink()
-                for m in sorted(MEDIA_DIR.glob("*.jpg"))[-2:]:
-                    m.rename(pdir / m.name)
+                for m in OUT_DIR.glob("*.jpg"):
+                    shutil.copy(m, pdir / m.name)
                 git("add", "-A", "proba")
                 git("commit", "-q", "-m", f"Proba slike: {prod['name']}")
         except SystemExit as e:
