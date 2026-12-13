@@ -167,7 +167,7 @@ def list_urls(path: str, pages: int) -> list[str]:
     return urls
 
 
-def pick_product(cfg: dict, posted: set[str], kind: str) -> dict:
+def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False) -> dict:
     """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
@@ -227,7 +227,10 @@ def pick_product(cfg: dict, posted: set[str], kind: str) -> dict:
                 random.shuffle(urls)
                 prod = try_urls(urls, True, "akcija")
             else:
-                prod = try_urls(list_urls("/svi-artikli", 5), False, "najnovije")
+                urls = list_urls("/svi-artikli", 5)
+                if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
+                    random.shuffle(urls)
+                prod = try_urls(urls, False, "najnovije")
         except requests.RequestException as e:
             log(f"Lista {k} nije dostupna: {e}")
             prod = None
@@ -940,7 +943,9 @@ def main() -> None:
     last_kind = regular[-1].get("tip") if regular else "akcija"
     kind = "novo" if last_kind == "akcija" else "akcija"
     log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
-    prod = pick_product(cfg, posted, kind)
+    if args.dry_run:
+        kind = random.choice(["novo", "akcija"])
+    prod = pick_product(cfg, posted, kind, randomize=args.dry_run)
     if not publish(prod, cfg, state, args.dry_run, prod.get("kind", kind)):
         sys.exit(1)
 
