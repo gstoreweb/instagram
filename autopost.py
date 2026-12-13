@@ -44,7 +44,11 @@ MEDIA_DIR = ROOT / "media"
 SITE = "https://www.gstore.rs"
 SITEMAP = SITE + "/sitemap.xml"
 GRAPH_VERSION = os.environ.get("GRAPH_API_VERSION", "v26.0")
-GRAPH = f"https://graph.facebook.com/{GRAPH_VERSION}"
+# IG_API=facebook  -> token Facebook stranice (graph.facebook.com), ne ističe
+# IG_API=instagram -> token Instagram naloga (graph.instagram.com), 60 dana, skripta ga sama obnavlja
+IG_API = (os.environ.get("IG_API") or "facebook").strip().lower()
+GRAPH_HOST = "graph.instagram.com" if IG_API == "instagram" else "graph.facebook.com"
+GRAPH = f"https://{GRAPH_HOST}/{GRAPH_VERSION}"
 UA = {"User-Agent": "Mozilla/5.0 (compatible; gstore-instagram-autopost/1.0)"}
 
 FONT_BOLD_CANDIDATES = [
@@ -316,6 +320,40 @@ def ig_publish(**container_params) -> str:
     return graph("POST", f"{ig}/media_publish", creation_id=cid)["id"]
 
 
+def refresh_instagram_token() -> None:
+    """Za Instagram Login token: produži ga na novih 60 dana i upiši u GitHub Secret."""
+    if IG_API != "instagram":
+        return
+    r = requests.get("https://graph.instagram.com/refresh_access_token",
+                     params={"grant_type": "ig_refresh_token",
+                             "access_token": os.environ["IG_ACCESS_TOKEN"]}, timeout=30)
+    data = r.json()
+    new = data.get("access_token")
+    if not new:
+        log(f"Napomena: obnova tokena nije uspela ({data.get('error', {}).get('message', data)}).")
+        return
+    days = int(data.get("expires_in", 0)) // 86400
+    os.environ["IG_ACCESS_TOKEN"] = new
+    pat, repo = os.environ.get("GH_PAT"), os.environ.get("GITHUB_REPOSITORY")
+    if not pat or not repo:
+        log(f"Token obnovljen ({days} dana), ali GH_PAT nije podešen pa novi token nije sačuvan.")
+        return
+    from base64 import b64encode
+    from nacl import encoding, public
+    h = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+    key = requests.get(f"https://api.github.com/repos/{repo}/actions/secrets/public-key", headers=h, timeout=30)
+    key.raise_for_status()
+    k = key.json()
+    box = public.SealedBox(public.PublicKey(k["key"].encode(), encoding.Base64Encoder()))
+    enc = b64encode(box.encrypt(new.encode())).decode()
+    put = requests.put(f"https://api.github.com/repos/{repo}/actions/secrets/IG_ACCESS_TOKEN",
+                       headers=h, json={"encrypted_value": enc, "key_id": k["key_id"]}, timeout=30)
+    if put.status_code in (201, 204):
+        log(f"Token obnovljen i sačuvan (važi još {days} dana).")
+    else:
+        log(f"UPOZORENJE: token obnovljen, ali nije sačuvan u GitHub ({put.status_code}). Proverite GH_PAT.")
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> None:
@@ -325,6 +363,9 @@ def main() -> None:
     ap.add_argument("--url", default=os.environ.get("URL") or None,
                     help="objavi baš ovaj proizvod (URL sa gstore.rs)")
     args = ap.parse_args()
+
+    if not args.dry_run:
+        refresh_instagram_token()
 
     cfg = load_json(CONFIG_FILE, {})
     state = load_json(STATE_FILE, {"objave": []})

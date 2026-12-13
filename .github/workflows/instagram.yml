@@ -46,6 +46,8 @@ jobs:
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_API: ${{ vars.IG_API }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           NACIN: ${{ github.event.inputs.nacin }}
           URL: ${{ github.event.inputs.url }}
         run: |

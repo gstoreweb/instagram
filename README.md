@@ -73,6 +73,28 @@ Posle toga sve ide samo, na svaka 2 dana. Ako nešto ne uspe, GitHub Vam šalje 
 
 ---
 
+## Varijanta B — bez Facebook stranice (ako Deo 1 ne uspe)
+
+Ovo koristite ako Vaš Facebook profil ne može da dobije pristup G Store stranici. Token se pravi direktno za Instagram nalog. Traje 60 dana, ali ga skripta sama obnavlja svaki dan.
+
+1. U aplikaciji **GStore Autopost** levo: **Instagram → API setup with Unified login**.
+2. U delu **Generate access tokens** kliknite **Add account** i prijavite se kao **g_store_webshop**. Dozvolite sve što traži.
+3. Kliknite **Generate token** pored naloga i kopirajte token → to je **IG_ACCESS_TOKEN**.
+   Broj koji piše pored imena naloga je **IG_USER_ID**.
+4. Na GitHub-u: **Settings → Secrets and variables → Actions**
+   - tab **Secrets**: dodajte `IG_ACCESS_TOKEN` i `IG_USER_ID` (kao u Delu 2)
+   - tab **Variables** → **New repository variable**: ime `IG_API`, vrednost `instagram`
+5. Ključ za automatsko čuvanje obnovljenog tokena:
+   - Otvorite **https://github.com/settings/personal-access-tokens/new**
+   - Ime: `instagram-token`, Expiration: najduže moguće (ili „No expiration“ ako je ponuđeno)
+   - **Repository access → Only select repositories →** `instagram`
+   - **Permissions → Repository permissions → Secrets → Read and write**
+   - **Generate token**, kopirajte ga i dodajte kao secret `GH_PAT`.
+
+Ostalo (probno pokretanje itd.) je isto kao u Delu 2.
+
+---
+
 ## Česta pitanja
 
 - **Kako da promenim tekst ili hashtagove?** Na GitHub-u otvorite `config.json` → ikonica olovke → izmenite → Commit. U tekstu možete koristiti `{naziv}`, `{opis}`, `{hashtagovi}` i `{link}`.
