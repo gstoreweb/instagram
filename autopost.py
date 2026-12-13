@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import requests
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_FILE = ROOT / "config.json"
@@ -199,10 +199,20 @@ def build_caption(cfg: dict, prod: dict) -> str:
     return caption[:2200]  # Instagram limit
 
 
-# ---------------------------------------------------------------- slike
+# ---------------------------------------------------------------- slike (G Store dizajn)
 
-def font(candidates: list[str], size: int):
-    for c in candidates:
+FONTS = ROOT / "fonts"
+RED_CENTER = (244, 72, 82)
+RED_EDGE = (205, 8, 20)
+GREEN = (34, 197, 94)
+DARK = (17, 17, 17)
+
+
+def font(weight: str, size: int):
+    f = FONTS / f"Poppins-{weight}.ttf"
+    if f.exists():
+        return ImageFont.truetype(str(f), size)
+    for c in FONT_BOLD_CANDIDATES if weight in ("Bold", "SemiBold") else FONT_REG_CANDIDATES:
         if Path(c).exists():
             return ImageFont.truetype(c, size)
     return ImageFont.load_default(size=size)
@@ -211,55 +221,149 @@ def font(candidates: list[str], size: int):
 def download_image(url: str) -> Image.Image:
     r = requests.get(url, headers=UA, timeout=60)
     r.raise_for_status()
-    img = Image.open(io.BytesIO(r.content))
-    if img.mode in ("RGBA", "LA", "P"):
-        img = img.convert("RGBA")
-        bg = Image.new("RGB", img.size, "white")
-        bg.paste(img, mask=img.split()[-1])
-        return bg
-    return img.convert("RGB")
+    return Image.open(io.BytesIO(r.content)).convert("RGBA")
 
 
-def make_feed(img: Image.Image) -> Image.Image:
-    size = 1080
-    canvas = Image.new("RGB", (size, size), "white")
-    p = img.copy()
-    p.thumbnail((int(size * 0.92), int(size * 0.92)), Image.LANCZOS)
-    canvas.paste(p, ((size - p.width) // 2, (size - p.height) // 2))
-    return canvas
+def cutout(img: Image.Image) -> tuple[Image.Image, bool]:
+    """Ukloni belu pozadinu sa slike proizvoda. Vraća (RGBA slika, uspelo)."""
+    img = img.convert("RGBA")
+    a = img.getchannel("A")
+    if a.getextrema()[0] < 250:  # već ima providnu pozadinu
+        return img.crop(img.getbbox() or (0, 0, *img.size)), True
+    w, h = img.size
+    rgb = img.convert("RGB")
+    # maska "skoro belo" (255) / ostalo (0)
+    r_, g_, b_ = rgb.split()
+    mn = ImageChops.darker(ImageChops.darker(r_, g_), b_)
+    mask = mn.point(lambda v: 255 if v >= 236 else 0)
+    # popuni belo povezano sa ivicom -> 128
+    for x in list(range(0, w, 4)) + [w - 1]:
+        for y in (0, h - 1):
+            if mask.getpixel((x, y)) == 255:
+                ImageDraw.floodfill(mask, (x, y), 128)
+    for y in range(0, h, 4):
+        for x in (0, w - 1):
+            if mask.getpixel((x, y)) == 255:
+                ImageDraw.floodfill(mask, (x, y), 128)
+    bg = mask.point(lambda v: 255 if v == 128 else 0)
+    ratio = sum(bg.histogram()[255:]) / (w * h)
+    if ratio < 0.08:
+        return img, False  # slika nema belu pozadinu
+    alpha = Image.eval(bg, lambda v: 255 - v).filter(ImageFilter.GaussianBlur(1.2))
+    img.putalpha(alpha)
+    return img.crop(alpha.point(lambda v: 255 if v > 20 else 0).getbbox() or (0, 0, w, h)), True
 
 
-def centered(draw, text, y, fnt, fill, width=1080):
-    w = draw.textlength(text, font=fnt)
-    draw.text(((width - w) / 2, y), text, font=fnt, fill=fill)
+def red_background(W: int, H: int) -> Image.Image:
+    g = Image.radial_gradient("L").resize((int(W * 1.5), int(H * 1.5)))
+    g = g.crop(((g.width - W) // 2, (g.height - H) // 2, (g.width - W) // 2 + W, (g.height - H) // 2 + H))
+    g = g.point(lambda v: min(255, int(v * 1.6)))
+    return Image.composite(Image.new("RGB", (W, H), RED_EDGE), Image.new("RGB", (W, H), RED_CENTER), g)
 
 
-def make_story(img: Image.Image, cfg: dict) -> Image.Image:
-    W, H = 1080, 1920
-    bg = img.copy().resize((W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(40))
-    bg = Image.blend(bg, Image.new("RGB", (W, H), (15, 15, 20)), 0.55)
-    d = ImageDraw.Draw(bg)
+def split_name(prod: dict) -> tuple[str, str, str]:
+    name = re.sub(r"\s+-\s+G Store.*$", "", prod["name"]).strip()
+    brand = (prod.get("brand") or "").strip()
+    if brand:
+        i = name.lower().find(brand.lower())
+        if i >= 0:
+            cat, model = name[:i].strip(" -,"), name[i + len(brand):].strip(" -,")
+            return brand.upper(), cat, model or name
+        return brand.upper(), "", name
+    return "", "", name
 
-    # bela kartica sa proizvodom
-    card = 860
-    cx, cy = (W - card) // 2, 520
-    d.rounded_rectangle([cx, cy, cx + card, cy + card], radius=40, fill="white")
-    p = img.copy()
-    p.thumbnail((card - 80, card - 80), Image.LANCZOS)
-    bg.paste(p, (cx + (card - p.width) // 2, cy + (card - p.height) // 2))
 
-    # natpisi
-    badge_f = font(FONT_BOLD_CANDIDATES, 110)
-    sub_f = font(FONT_REG_CANDIDATES, 54)
-    url_f = font(FONT_BOLD_CANDIDATES, 58)
-    title = cfg.get("story_naslov", "NOVI POST")
-    tw = d.textlength(title, font=badge_f)
-    bx0, by0 = (W - tw) / 2 - 50, 220
-    d.rounded_rectangle([bx0, by0, bx0 + tw + 100, by0 + 160], radius=30, fill=(230, 30, 60))
-    centered(d, title, by0 + 18, badge_f, "white")
-    centered(d, cfg.get("story_podnaslov", ""), 420, sub_f, "white")
-    centered(d, cfg.get("story_dno", ""), 1530, url_f, "white")
-    return bg
+def wrap(draw, text: str, fnt, max_w: int, max_lines: int) -> list[str]:
+    words, lines, cur = text.split(), [], ""
+    for wd in words:
+        t = (cur + " " + wd).strip()
+        if draw.textlength(t, font=fnt) <= max_w:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = wd
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        while draw.textlength(lines[-1] + "…", font=fnt) > max_w and " " in lines[-1]:
+            lines[-1] = lines[-1].rsplit(" ", 1)[0]
+        lines[-1] += "…"
+    return lines
+
+
+def paste_product(canvas: Image.Image, prod_img: Image.Image, box: tuple[int, int, int, int]) -> None:
+    x0, y0, x1, y1 = box
+    p, ok = cutout(prod_img)
+    if not ok:  # fotografija bez bele pozadine -> bela kartica
+        p = p.convert("RGB")
+        p.thumbnail((x1 - x0 - 60, y1 - y0 - 60), Image.LANCZOS)
+        cw, ch = p.width + 60, p.height + 60
+        cx, cy = x0 + (x1 - x0 - cw) // 2, y0 + (y1 - y0 - ch) // 2
+        ImageDraw.Draw(canvas).rounded_rectangle([cx, cy, cx + cw, cy + ch], 36, fill="white")
+        canvas.paste(p, (cx + 30, cy + 30))
+        return
+    scale = min((x1 - x0) / p.width, (y1 - y0) / p.height)
+    p = p.resize((max(1, int(p.width * scale)), max(1, int(p.height * scale))), Image.LANCZOS)
+    px, py = x0 + (x1 - x0 - p.width) // 2, y0 + (y1 - y0 - p.height) // 2
+    # senka
+    sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sa = p.getchannel("A").point(lambda v: int(v * 0.35))
+    sh.paste(Image.new("RGBA", p.size, (60, 0, 0, 255)), (px + 18, py + 28), sa)
+    sh = sh.filter(ImageFilter.GaussianBlur(28))
+    canvas.alpha_composite(sh)
+    canvas.alpha_composite(p, (px, py))
+
+
+def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.Image:
+    W, H = (1080, 1920) if story else (1080, 1350)
+    M = 80
+    canvas = red_background(W, H).convert("RGBA")
+    d = ImageDraw.Draw(canvas)
+    y = 80
+    if story:
+        y = 170
+        bf = font("Bold", 64)
+        t = cfg.get("story_naslov", "NOVI POST")
+        tw = d.textlength(t, font=bf)
+        d.rounded_rectangle([M, y, M + tw + 80, y + 110], 55, fill="white")
+        d.text((M + 40, y + 55), t, font=bf, fill=RED_EDGE, anchor="lm")
+        d.text((M, y + 150), cfg.get("story_podnaslov", ""), font=font("Medium", 44), fill="white", anchor="lm")
+        y += 240
+
+    brand, cat, model = split_name(prod)
+    if brand:
+        bfont = font("Bold", 118)
+        while d.textlength(brand, font=bfont) > W - 2 * M and bfont.size > 50:
+            bfont = font("Bold", bfont.size - 6)
+        d.text((M, y), brand, font=bfont, fill="white")
+        y += int(bfont.size * 1.25)
+    if cat:
+        cf = font("Regular", 44)
+        for line in wrap(d, cat, cf, W - 2 * M, 1):
+            d.text((M, y), line, font=cf, fill="white")
+            y += 60
+    mf = font("SemiBold", 48 if brand else 60)
+    for line in wrap(d, model, mf, W - 2 * M, 3):
+        d.text((M, y), line, font=mf, fill="white")
+        y += int(mf.size * 1.3)
+
+    bottom = H - (330 if story else 70)  # dno pilule
+    pill_h = 92
+    paste_product(canvas, prod_img, (M, y + 50, W - M, bottom - pill_h - 50))
+
+    d = ImageDraw.Draw(canvas)
+    pf = font("Medium", 34)
+    label = cfg.get("oznaka_dostupnosti", "Dostupno za preuzimanje")
+    pw = int(d.textlength(label, font=pf)) + 130
+    py0 = bottom - pill_h
+    d.rounded_rectangle([M, py0, M + pw, bottom], pill_h // 2, fill="white")
+    d.ellipse([M + 38, py0 + pill_h // 2 - 14, M + 66, py0 + pill_h // 2 + 14], fill=GREEN)
+    d.text((M + 90, py0 + pill_h // 2), label, font=pf, fill=DARK, anchor="lm")
+    d.text((W - M, py0 + pill_h // 2), cfg.get("story_dno", "gstore.rs"), font=font("Bold", 54),
+           fill="white", anchor="rm")
+    return canvas.convert("RGB")
 
 
 def save_jpeg(img: Image.Image, path: Path) -> None:
@@ -391,8 +495,8 @@ def main() -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     feed_path = MEDIA_DIR / f"{stamp}-{slug}-post.jpg"
     story_path = MEDIA_DIR / f"{stamp}-{slug}-story.jpg"
-    save_jpeg(make_feed(img), feed_path)
-    save_jpeg(make_story(img, cfg), story_path)
+    save_jpeg(render(prod, img, cfg, story=False), feed_path)
+    save_jpeg(render(prod, img, cfg, story=True), story_path)
 
     log("\n--- OPIS POSTA ---\n" + caption + "\n------------------")
     if args.dry_run:

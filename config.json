@@ -1,20 +1,28 @@
 {
   "_napomena": "Ovde menjate tekst objava, hashtagove i razmak izmedju postova. Ostalo ne dirajte.",
-
   "razmak_izmedju_postova_sati": 46,
-
   "opis_template": "{naziv}\n\n{opis}\n\n🛒 Poručite na www.gstore.rs (link u biografiji)\n📍 G Store & Repair\n\n{hashtagovi}",
-
   "max_duzina_opisa_proizvoda": 300,
-
-  "hashtagovi_uvek": ["#gstore", "#gstorers", "#tehnologija", "#gadgets", "#srbija", "#beograd", "#onlinekupovina"],
-
+  "hashtagovi_uvek": [
+    "#gstore",
+    "#gstorers",
+    "#tehnologija",
+    "#gadgets",
+    "#srbija",
+    "#beograd",
+    "#onlinekupovina"
+  ],
   "story_naslov": "NOVI POST",
   "story_podnaslov": "Pogledajte na našem profilu",
-  "story_dno": "www.gstore.rs",
-
+  "story_dno": "gstore.rs",
   "samo_proizvodi_na_stanju": true,
-
   "_ignorisi_reci_napomena": "Proizvodi čiji naziv sadrži neku od ovih reči se preskaču (mala slova).",
-  "ignorisi_reci": ["kabl", "adapter", "toner", "kertridz", "punjac za"]
+  "ignorisi_reci": [
+    "kabl",
+    "adapter",
+    "toner",
+    "kertridz",
+    "punjac za"
+  ],
+  "oznaka_dostupnosti": "Dostupno za preuzimanje"
 }
