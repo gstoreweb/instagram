@@ -628,7 +628,7 @@ def publish_media_to_repo(files: list[Path], msg: str) -> dict[Path, str]:
 # ---------------------------------------------------------------- Instagram
 
 def graph(method: str, path: str, **params):
-    params["access_token"] = os.environ["IG_ACCESS_TOKEN"]
+    params["access_token"] = os.environ["IG_ACCESS_TOKEN"].strip()
     r = requests.request(method, f"{GRAPH}/{path}", data=params if method == "POST" else None,
                          params=params if method == "GET" else None, timeout=60)
     data = r.json()
@@ -638,7 +638,7 @@ def graph(method: str, path: str, **params):
 
 
 def ig_publish(**container_params) -> str:
-    ig = os.environ["IG_USER_ID"]
+    ig = os.environ["IG_USER_ID"].strip()
     cid = graph("POST", f"{ig}/media", **container_params)["id"]
     for _ in range(30):
         status = graph("GET", cid, fields="status_code").get("status_code")
@@ -779,11 +779,23 @@ def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
             log(f"GREŠKA za {f.name}: {e}")
             ok = False
         all_ok &= ok
-        if not dry_run:  # zahtev je obrađen, briše se da se nikad ne ponovi
+        if not dry_run and ok:  # uspešno obrađen zahtev se briše da se nikad ne ponovi
             git("rm", "-q", str(f.relative_to(ROOT)))
             git("commit", "-q", "-m", f"Jednokratni post obrađen: {f.name}")
             git("push")
     return all_ok
+
+
+def check_secrets() -> None:
+    missing = [n for n in ("IG_USER_ID", "IG_ACCESS_TOKEN") if not os.environ.get(n, "").strip()]
+    if missing:
+        raise SystemExit(
+            "NEDOSTAJE PODEŠAVANJE: " + ", ".join(missing) + " je prazno. "
+            "Na GitHub-u: Settings -> Secrets and variables -> Actions -> tab 'Secrets' "
+            "(ne 'Variables') i proverite da se secret zove TAČNO tako (velika slova, donja crta) "
+            "i da ima vrednost.")
+    if not os.environ["IG_USER_ID"].strip().isdigit():
+        raise SystemExit("IG_USER_ID treba da bude samo broj (npr. 17841451619278987), bez razmaka i navodnika.")
 
 
 def main() -> None:
@@ -796,6 +808,7 @@ def main() -> None:
     args = ap.parse_args()
 
     if not args.dry_run:
+        check_secrets()
         refresh_instagram_token()
 
     cfg = load_json(CONFIG_FILE, {})
