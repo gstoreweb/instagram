@@ -1,0 +1,63 @@
+name: Instagram automatski post
+
+on:
+  schedule:
+    # Svaki dan u 16:00 UTC (17h zimi / 18h leti po našem vremenu).
+    # Skripta sama preskoči dan ako od poslednjeg posta nije prošlo ~2 dana.
+    - cron: "0 16 * * *"
+  workflow_dispatch:
+    inputs:
+      nacin:
+        description: "Način rada"
+        type: choice
+        default: "proba (ništa ne objavljuje)"
+        options:
+          - "proba (ništa ne objavljuje)"
+          - "objavi odmah"
+      url:
+        description: "(opciono) Link tačno određenog proizvoda sa gstore.rs"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instagram-autopost
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalacija
+        run: |
+          sudo apt-get install -y -qq fonts-dejavu-core >/dev/null
+          pip install -q -r requirements.txt
+          git config user.name "instagram-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Objava
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          NACIN: ${{ github.event.inputs.nacin }}
+          URL: ${{ github.event.inputs.url }}
+        run: |
+          ARGS=""
+          if [ "$NACIN" = "proba (ništa ne objavljuje)" ]; then ARGS="--dry-run"; fi
+          if [ "$NACIN" = "objavi odmah" ]; then ARGS="--force"; fi
+          python autopost.py $ARGS
+
+      - name: Sačuvaj slike (za pregled)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slike
+          path: media/*.jpg
+          if-no-files-found: ignore

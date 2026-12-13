@@ -1,0 +1,4 @@
+# Ovde možete upisati linkove proizvoda koje želite da se objave PRVI (jedan link po redu).
+# Kad se ova lista potroši, bira se nasumičan proizvod sa sajta koji je na stanju.
+# Primer:
+# https://www.gstore.rs/artikal/dron-dji-mini-4-pro--rcn2
