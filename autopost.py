@@ -271,6 +271,70 @@ def red_background(W: int, H: int, cy: int | None = None, R: int = 640) -> Image
     return Image.composite(Image.new("RGB", (W, H), RED_EDGE), Image.new("RGB", (W, H), RED_CENTER), g)
 
 
+_BRAND_LOGOS: dict[str, str] | None = None
+
+
+def brand_logo_url(brand: str) -> str | None:
+    """Nađe logo brenda na gstore.rs/brendovi."""
+    global _BRAND_LOGOS
+    if _BRAND_LOGOS is None:
+        _BRAND_LOGOS = {}
+        try:
+            t = requests.get(SITE + "/brendovi", headers=UA, timeout=30).text
+            for tag in re.findall(r"<img[^>]+>", t):
+                src = re.search(r'src="([^"]*/manufacturer/[^"]*)"', tag)
+                alt = re.search(r'alt="([^"]*)"', tag)
+                if src and alt:
+                    _BRAND_LOGOS[html.unescape(alt.group(1)).strip().lower()] = src.group(1).strip()
+        except requests.RequestException:
+            pass
+    return _BRAND_LOGOS.get(brand.strip().lower())
+
+
+def white_logo(brand: str) -> Image.Image | None:
+    """Logo brenda kao bela silueta (kao na G Store objavama). None ako ne može."""
+    slug = re.sub(r"[^a-z0-9]+", "-", brand.lower()).strip("-")
+    own = ROOT / "assets" / "brendovi" / f"{slug}.png"  # ručno ubačen logo ima prednost
+    try:
+        if own.exists():
+            img = Image.open(own).convert("RGBA")
+        else:
+            url = brand_logo_url(brand)
+            if not url or url.lower().endswith(".svg"):
+                return None
+            r = requests.get(url, headers=UA, timeout=30)
+            r.raise_for_status()
+            img = Image.open(io.BytesIO(r.content))
+            img.seek(0)
+            img = img.convert("RGBA")
+    except Exception:
+        return None
+    if max(img.size) > 1600:
+        img.thumbnail((1600, 1600), Image.LANCZOS)
+    w, h = img.size
+    alpha = img.getchannel("A")
+    transparent = sum(alpha.histogram()[:20]) / (w * h)
+    if transparent > 0.05:
+        mask = alpha
+    else:
+        rgb = img.convert("RGB")
+        border = [rgb.getpixel((x, y)) for x in range(0, w, max(1, w // 40)) for y in (0, h - 1)]
+        border += [rgb.getpixel((x, y)) for y in range(0, h, max(1, h // 40)) for x in (0, w - 1)]
+        bc = tuple(sorted(c[i] for c in border)[len(border) // 2] for i in range(3))
+        diff = ImageChops.difference(rgb, Image.new("RGB", (w, h), bc))
+        r_, g_, b_ = diff.split()
+        mask = ImageChops.lighter(ImageChops.lighter(r_, g_), b_).point(lambda v: 0 if v < 40 else min(255, (v - 40) * 3))
+    box = mask.point(lambda v: 255 if v > 40 else 0).getbbox()
+    if not box:
+        return None
+    mask = mask.crop(box)
+    if sum(mask.point(lambda v: 255 if v > 40 else 0).histogram()[255:]) / (mask.width * mask.height) > 0.9:
+        return None  # izgleda kao pun pravougaonik, ne kao logo
+    white = Image.new("RGBA", mask.size, (255, 255, 255, 255))
+    white.putalpha(mask)
+    return white
+
+
 def split_name(prod: dict) -> tuple[str, str, str]:
     name = re.sub(r"\s+-\s+G Store.*$", "", prod["name"]).strip()
     brand = (prod.get("brand") or "").strip()
@@ -351,7 +415,15 @@ def render(prod: dict, prod_img: Image.Image, cfg: dict, story: bool) -> Image.I
         y += 240
 
     brand, cat, model = split_name(prod)
-    if brand:
+    logo = white_logo(prod.get("brand", "")) if brand else None
+    if logo:
+        max_w, max_h = W - 2 * M - logo_box - 60, 105
+        sc = min(max_w / logo.width, max_h / logo.height)
+        logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
+        canvas.alpha_composite(logo, (M, y + 10))
+        d = ImageDraw.Draw(canvas)
+        y += logo.height + 40
+    elif brand:
         bfont = font("Bold", 104)
         while d.textlength(brand, font=bfont) > W - 2 * M - logo_box - 30 and bfont.size > 50:
             bfont = font("Bold", bfont.size - 6)
