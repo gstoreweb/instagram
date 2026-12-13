@@ -804,6 +804,7 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
         log(f"Probni rad: slike su u {feed_path} i {story_path}. Ništa nije objavljeno.")
         return True
 
+    check_secrets()
     urls = publish_media_to_repo([feed_path, story_path], f"Slike za Instagram: {prod['name']}")
     post_id = ig_publish(image_url=urls[feed_path], caption=caption)
     log(f"Post objavljen (id {post_id}).")
@@ -880,7 +881,7 @@ def main() -> None:
     ap.add_argument("--jednokratno", action="store_true", help="obradi zahteve iz foldera jednokratno/")
     args = ap.parse_args()
 
-    if not args.dry_run:
+    if not args.dry_run and not args.jednokratno:
         check_secrets()
         refresh_instagram_token()
 
