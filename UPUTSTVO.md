@@ -23,14 +23,14 @@ Provera: Instagram → Podešavanja → Tip naloga. Povezivanje: Facebook strani
 ### 1. Napravite Meta aplikaciju
 1. Otvorite **https://developers.facebook.com** i prijavite se istim Facebook nalogom koji upravlja stranicom.
 2. Gore desno **My Apps → Create App**.
-3. Ime: npr. `GStore Instagram`. Kada pita za namenu (use case), izaberite **Other**, pa tip **Business**.
+3. Ime: npr. `GStore Autopost` (Meta ne dozvoljava reči „Instagram“, „Insta“, „FB“ u imenu). Kada pita za namenu (use case), izaberite **Other**, pa tip **Business**.
 4. Kad se aplikacija napravi, u levom meniju pronađite **Add product** i dodajte **Instagram** (opcija „API setup with Facebook login“).
 
 Aplikacija može da ostane u „Development“ režimu — radi za Vaše sopstvene naloge.
 
 ### 2. Dobijte privremeni token
 1. Otvorite **https://developers.facebook.com/tools/explorer**
-2. Desno u polju **Meta App** izaberite aplikaciju `GStore Instagram`.
+2. Desno u polju **Meta App** izaberite aplikaciju `GStore Autopost`.
 3. U **User or Page** izaberite **Get User Access Token**.
 4. U **Permissions** dodajte ovih 5 dozvola:
    `pages_show_list`, `pages_read_engagement`, `instagram_basic`, `instagram_content_publish`, `business_management`
