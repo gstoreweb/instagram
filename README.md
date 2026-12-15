@@ -99,7 +99,7 @@ Ostalo (probno pokretanje itd.) je isto kao u Delu 2.
 
 - **Kako da promenim tekst ili hashtagove?** Na GitHub-u otvorite `config.json` → ikonica olovke → izmenite → Commit. U tekstu možete koristiti `{naziv}`, `{opis}`, `{hashtagovi}` i `{link}`.
 - **Kako da objavim baš određeni proizvod?** Actions → Run workflow → „objavi odmah“ i u drugo polje nalepite link proizvoda. Ili ga dodajte u `izabrani_proizvodi.txt`.
-- **Kako da promenim razmak?** U `config.json` broj `razmak_izmedju_postova_sati` (46 = na svaka 2 dana).
+- **Kako da promenim razmak?** U `config.json` broj `razmak_dana` (2 = svaki drugi dan, oko 17-18h po našem vremenu).
 - **Kako da pauziram?** Actions → Instagram automatski post → „…“ gore desno → **Disable workflow**.
 - **Greška „Instagram API greška … token“?** Token je istekao ili je promenjena lozinka na Facebook-u — ponovite Deo 1, korake 2–4, i zamenite `IG_ACCESS_TOKEN` u Secrets.
 - **Greška „Slika nije javno dostupna“?** Repozitorijum mora biti Public.

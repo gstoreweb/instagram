@@ -960,9 +960,10 @@ def main() -> None:
 
     if regular and not (args.force or args.dry_run):
         last = datetime.fromisoformat(regular[-1]["vreme"])
-        gap = timedelta(hours=float(cfg.get("razmak_izmedju_postova_sati", 46)))
-        if datetime.now(timezone.utc) - last < gap:
-            log(f"Poslednja objava {last:%d.%m. %H:%M} UTC, još nije vreme. Preskačem.")
+        # racuna se po danima, ne po satima: post u nedelju u bilo koje doba -> sledeci u utorak
+        days = int(cfg.get("razmak_dana", 2))
+        if (datetime.now(timezone.utc).date() - last.astimezone(timezone.utc).date()).days < days:
+            log(f"Poslednja objava {last:%d.%m. %H:%M} UTC, sledeća za {days} dana od tog datuma. Preskačem.")
             return
 
     last_kind = regular[-1].get("tip") if regular else "akcija"

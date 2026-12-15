@@ -1,6 +1,6 @@
 {
   "_napomena": "Ovde menjate tekst objava, hashtagove i razmak izmedju postova. U tekstu mozete koristiti {naziv}, {opis}, {cena}, {link}, {hashtagovi}. Postovi se smenjuju: jedan sa liste AKCIJA, jedan sa liste najnovijih artikala.",
-  "razmak_izmedju_postova_sati": 46,
+  "razmak_dana": 2,
   "opis_template": "{naziv}\n\n{opis}\n\n{cena}\n\n🛒 Poručite na www.gstore.rs (link u biografiji)\n📍 G Store & Repair\n\n{hashtagovi}",
   "max_duzina_opisa_proizvoda": 300,
   "hashtagovi_uvek": [
