@@ -231,10 +231,11 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 random.shuffle(urls)
                 prod = try_urls(urls, True, "akcija")
             else:
-                urls = list_urls("/svi-artikli", 5)
+                urls = list_urls("/svi-artikli", 20)
                 if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
                     random.shuffle(urls)
-                prod = try_urls(urls, None, "najnovije")
+                # mnogo najnovijih je na akciji ili nije na stanju -> gledamo dublje u listu
+                prod = try_urls(urls, None, "najnovije", limit=250)
         except requests.RequestException as e:
             log(f"Lista {k} nije dostupna: {e}")
             prod = None
