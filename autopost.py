@@ -231,7 +231,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 random.shuffle(urls)
                 prod = try_urls(urls, True, "akcija")
             else:
-                urls = list_urls("/svi-artikli", 20)
+                urls = list_urls("/svi-artikli", 40)[int(cfg.get("najnoviji_preskoci_prvih", 100)):]
                 if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
                     random.shuffle(urls)
                 # mnogo najnovijih je na akciji ili nije na stanju -> gledamo dublje u listu
@@ -268,14 +268,77 @@ def fmt_price(v: int | None) -> str:
     return f"{v:,}".replace(",", ".") + " RSD" if v else ""
 
 
+SKIP_SPEC = ("stanje", "garancija", "šifra", "sifra", "ean", "bar kod", "barkod")
+
+
+def spec_pairs(text: str) -> list[tuple[str, str]]:
+    """Specifikacija sa sajta često dođe slepljena ("BLACKStanje: novoGarancija:24 meseca").
+    Razdvajamo je na parove naziv: vrednost."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    t = re.sub(r"(?<=\S)(?=[A-ZČĆŠŽĐ][a-zčćšžđ]+(?: [a-zčćšžđ]+){0,2}:)|(?<=\S)(?<![A-Z])(?=[A-Z]{2,5}:)", "\n", t)
+    pairs = []
+    for line in t.split("\n"):
+        if ":" not in line:
+            continue
+        k, v = (x.strip() for x in line.split(":", 1))
+        if k and v and len(k) < 30 and not k.lower().startswith(SKIP_SPEC):
+            pairs.append((k, v))
+    return pairs
+
+
+def opis_iz_specifikacije(prod: dict) -> str:
+    """Rezervni opis bez veštačke inteligencije: kratka rečenica + najvažnije stavke."""
+    ime = prod["name"]
+    lines = [f"Predstavljamo {ime} – proverenog kvaliteta, dostupan u G Store-u."]
+    pairs = spec_pairs(prod.get("description", ""))[:4]
+    if pairs:
+        lines.append("")
+        lines += [f"✅ {k}: {v}" for k, v in pairs]
+    else:
+        d = re.sub(r"\s+", " ", prod.get("description", "")).strip()
+        if d and not re.search(r"[a-zčćšžđ][A-ZČĆŠŽĐ]", d):  # samo ako tekst nije slepljen
+            lines.append(d[:250].rsplit(" ", 1)[0] + ("…" if len(d) > 250 else ""))
+    return "\n".join(lines)
+
+
+def ai_opis(prod: dict) -> str | None:
+    """Kratak, zanimljiv opis proizvoda (Claude). Radi samo ako postoji ANTHROPIC_API_KEY."""
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        return None
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"].strip())
+        prompt = (
+            "Napiši opis za Instagram post prodavnice tehnike G Store, na srpskom jeziku, latinicom.\n"
+            "Proizvod: " + prod["name"] + "\n"
+            "Podaci sa sajta (mogu biti slepljeni): " + (prod.get("description") or "")[:1500] + "\n\n"
+            "Pravila: 2 do 4 kratke rečenice, prirodno i zanimljivo za kupce – čemu proizvod služi, "
+            "šta je dobro kod njega, za koga je. Najviše 2 emodžija. Bez cene, bez heštega, bez linkova, "
+            "bez naslova, bez reči 'novo' i bez stanja/garancije. Ne izmišljaj tehničke podatke kojih nema u opisu. "
+            "Vrati samo tekst opisa."
+        )
+        r = client.beta.messages.create(
+            model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-5"),
+            max_tokens=2000,
+            output_config={"effort": "low"},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            messages=[{"role": "user", "content": prompt}],
+        )
+        if r.stop_reason == "refusal":
+            return None
+        text = "".join(b.text for b in r.content if b.type == "text").strip()
+        return text[:900] or None
+    except Exception as e:  # opis nikad ne sme da obori objavu
+        log(f"AI opis nije uspeo ({e}), koristim rezervni opis.")
+        return None
+
+
 def build_caption(cfg: dict, prod: dict) -> str:
     if prod.get("_opis"):  # jednokratni opis za ovaj post
         desc = prod["_opis"].strip()
     else:
-        desc = re.sub(r"\s+", " ", prod["description"]).strip()
-        limit = int(cfg.get("max_duzina_opisa_proizvoda", 300))
-        if len(desc) > limit:
-            desc = desc[:limit].rsplit(" ", 1)[0].rstrip(",.;:-") + "…"
+        desc = ai_opis(prod) or opis_iz_specifikacije(prod)
     if prod.get("_dodatak"):
         desc += "\n\n" + prod["_dodatak"].strip()
     tags = []
