@@ -296,7 +296,8 @@ def opis_iz_specifikacije(prod: dict) -> str:
         lines += [f"✅ {k}: {v}" for k, v in pairs]
     else:
         d = re.sub(r"\s+", " ", prod.get("description", "")).strip()
-        if d and not re.search(r"[a-zčćšžđ][A-ZČĆŠŽĐ]", d):  # samo ako tekst nije slepljen
+        if d and d.lower() not in ime.lower() and not re.search(r"[a-zčćšžđ][A-ZČĆŠŽĐ]", d):  # ne ponavljaj naziv, ne slepljen tekst
+            lines.append("")
             lines.append(d[:250].rsplit(" ", 1)[0] + ("…" if len(d) > 250 else ""))
     return "\n".join(lines)
 
