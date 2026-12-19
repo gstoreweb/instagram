@@ -389,12 +389,18 @@ def download_image(url: str) -> Image.Image:
     return Image.open(io.BytesIO(r.content)).convert("RGBA")
 
 
-PLACEHOLDER_WORDS = ("no-image", "noimage", "no_image", "placeholder", "default", "nema-slike", "logo")
+PLACEHOLDER_WORDS = ("no-image", "noimage", "no_image", "no-product", "noproduct", "no_product", "placeholder",
+                     "default", "nema-slike", "nema_slike", "logo", "missing", "coming-soon", "dummy", "blank")
 
 
 def load_valid_image(url: str) -> Image.Image | None:
     """Vrati sliku proizvoda ili None ako slike nema / nije prava slika proizvoda."""
     if not url or any(w in url.lower().rsplit("/", 1)[-1] for w in PLACEHOLDER_WORDS):
+        log(f"Nema prave slike (zamenska slika): {url}")
+        return None
+    # na gstore.rs prave slike proizvoda su uvek u /images/products/ ; sve ostalo je zamenska slika sajta
+    if "gstore.rs" in url and "/images/products/" not in url:
+        log(f"Nema prave slike (nije slika proizvoda): {url}")
         return None
     try:
         img = download_image(url)
