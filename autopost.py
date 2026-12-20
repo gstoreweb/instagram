@@ -137,7 +137,9 @@ def _fetch_product(url: str) -> dict | None:
     crumbs = re.findall(r"breadcrumb-item['\"]>\s*<a href=['\"]([^'\"]+)['\"]>([^<]+)<", r.text)
     cat_url, cat_name = (crumbs[-1][0], html.unescape(crumbs[-1][1]).strip()) if len(crumbs) > 1 else ("", "")
     return {
-        "kategorija": cat_url.split("gstore.rs/", 1)[-1].strip("/"),
+        # rotiramo po glavnoj kategoriji sajta (npr. "komponente-i-mrezna-oprema"), da susedni postovi ne liče
+        "kategorija": cat_url.split("gstore.rs/", 1)[-1].strip("/").split("/")[0],
+        "podkategorija": cat_url.split("gstore.rs/", 1)[-1].strip("/"),
         "kategorija_naziv": cat_name,
         "price": sale or price,
         "old_price": price if (sale and price and sale < price) else None,
