@@ -106,7 +106,17 @@ def clean_brand(b: str) -> str:
     return "" if b.lower() in NO_BRAND else b
 
 
+_FETCHED: dict[str, dict | None] = {}
+
+
 def fetch_product(url: str) -> dict | None:
+    if url in _FETCHED:
+        return dict(_FETCHED[url]) if _FETCHED[url] else None
+    _FETCHED[url] = prod = _fetch_product(url)
+    return dict(prod) if prod else None
+
+
+def _fetch_product(url: str) -> dict | None:
     r = requests.get(url, headers=UA, timeout=30)
     if r.status_code != 200:
         return None
@@ -123,7 +133,12 @@ def fetch_product(url: str) -> dict | None:
         except ValueError:
             return None
     price, sale = num("product:price:amount"), num("product:sale_price:amount")
+    # kategorija = poslednja stavka u "Početna > ... > Hladnjaci"
+    crumbs = re.findall(r"breadcrumb-item['\"]>\s*<a href=['\"]([^'\"]+)['\"]>([^<]+)<", r.text)
+    cat_url, cat_name = (crumbs[-1][0], html.unescape(crumbs[-1][1]).strip()) if len(crumbs) > 1 else ("", "")
     return {
+        "kategorija": cat_url.split("gstore.rs/", 1)[-1].strip("/"),
+        "kategorija_naziv": cat_name,
         "price": sale or price,
         "old_price": price if (sale and price and sale < price) else None,
         "url": m.get("og:url") or url,
@@ -169,7 +184,8 @@ def list_urls(path: str, pages: int) -> list[str]:
     return urls
 
 
-def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False) -> dict:
+def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False,
+                 avoid_cats: set[str] | None = None) -> dict | None:
     """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
@@ -178,6 +194,8 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
         if not prod or prod["url"] in posted:
             return False
         if not from_list:  # ručno izabrane objavljujemo bez ovih filtera
+            if avoid_cats and prod.get("kategorija") in avoid_cats:
+                return False
             if only_stock and not prod["in_stock"]:
                 return False
             if any(w in prod["name"].lower() for w in ignore):
@@ -249,7 +267,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
     if prod:
         prod["kind"] = "akcija" if prod["old_price"] else "novo"
         return prod
-    raise SystemExit("Nisam našao odgovarajući proizvod (na stanju, sa slikom, neobjavljen).")
+    return None
 
 
 # ---------------------------------------------------------------- tekst
@@ -942,6 +960,7 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
         "url": prod["url"],
         "naziv": prod["name"],
         "tip": kind,
+        "kategorija": prod.get("kategorija", ""),
         "post_id": post_id,
         "story_id": story_id,
         "fb_post_id": fb_post,
@@ -1042,7 +1061,25 @@ def main() -> None:
     log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
     if args.dry_run:
         kind = random.choice(["novo", "akcija"])
-    prod = pick_product(cfg, posted, kind, randomize=args.dry_run)
+    # Rotacija kategorija: svaki post iz kategorije koja nije bila u ovom krugu.
+    # Krug = poslednji postovi unazad dok se kategorija ne ponovi.
+    round_cats: list[str] = []
+    for o in reversed(regular):
+        c = o.get("kategorija")
+        if not c:
+            continue
+        if c in round_cats:
+            break
+        round_cats.append(c)
+    if round_cats:
+        log(f"Kategorije u ovom krugu (preskačem ih): {', '.join(round_cats)}")
+    prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats=set(round_cats))
+    if not prod and round_cats:
+        log("Sve dostupne kategorije su prođene – krećem novi krug (samo ne ista kao prethodna).")
+        prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats={round_cats[0]})
+    if not prod:
+        raise SystemExit("Nisam našao odgovarajući proizvod (na stanju, sa slikom, neobjavljen).")
+    log(f"Kategorija: {prod.get('kategorija_naziv') or '?'}")
     if not publish(prod, cfg, state, args.dry_run, prod.get("kind", kind)):
         sys.exit(1)
 
