@@ -186,13 +186,15 @@ def list_urls(path: str, pages: int) -> list[str]:
     return urls
 
 
+_PRETRAGE = {"broj": 0}  # koliko puta je tražena zvanična slika u ovom pokretanju (trošak)
+
+
 def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False,
                  avoid_cats: set[str] | None = None) -> dict | None:
     """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
     official = bool(cfg.get("zvanicna_slika", True)) and bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
-    tries = {"zvanicna": 0}
 
     def ok(prod: dict | None, from_list: bool, need_sale: bool | None = False) -> bool:
         if not prod or prod["url"] in posted:
@@ -210,14 +212,15 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 return False
         if official:
             # svaki post sa zvaničnom slikom proizvođača; ako je nema ili nije sigurno -> sledeći artikal
-            if tries["zvanicna"] >= int(cfg.get("max_pretraga_slike", 8)):
+            if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 10)):
                 return False
-            tries["zvanicna"] += 1
-            url = nadji_zvanicnu_sliku(prod)
-            if not url:
+            _PRETRAGE["broj"] += 1
+            found = nadji_zvanicnu_sliku(prod)
+            if not found:
                 log(f"Preskačem (nema sigurne zvanične slike): {prod['url']}")
                 return False
-            prod["image"] = url
+            prod["image"], prod["_img"] = found
+            return True
         prod["_img"] = load_valid_image(prod["image"])
         if prod["_img"] is None:
             log(f"Preskačem (nema prave slike): {prod['url']}")
@@ -492,59 +495,87 @@ def ai_slika_odgovara(name: str, img: Image.Image) -> bool:
         return True
 
 
-def nadji_zvanicnu_sliku(prod: dict) -> str | None:
-    """Claude sa web pretragom traži zvaničnu sliku proizvoda (sajt proizvođača ili njegov CDN).
-    Vraća direktan link do slike ili None ako nije siguran."""
+def _ai_zvanicna_stranica(prod: dict) -> str | None:
+    """Claude sa web pretragom nalazi zvaničnu stranicu proizvoda kod proizvođača."""
+    import anthropic
+    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"].strip())
+    prompt = (
+        f"Proizvod iz naše prodavnice: \"{prod['name']}\" (brend: {prod.get('brand') or 'nepoznat'}).\n"
+        "Pronađi stranicu baš ovog proizvoda (isti model) na ZVANIČNOM sajtu proizvođača/brenda. "
+        "Ne prodavnice, ne marketplace, ne gstore.rs. Regionalna verzija zvaničnog sajta je u redu.\n"
+        "Na kraju napiši tačno jedan red JSON: {\"stranica\": \"<link ili prazno>\", \"sigurno\": true/false}. "
+        "sigurno=true samo ako je to zvanični sajt proizvođača i stranica je za ovaj model."
+    )
+    messages = [{"role": "user", "content": prompt}]
+    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}]
+    r = None
+    for _ in range(3):  # pause_turn: nastavi dok ne završi
+        r = client.beta.messages.create(
+            model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-5"),
+            max_tokens=6000,
+            output_config={"effort": "low"},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            tools=tools,
+            messages=messages,
+        )
+        if r.stop_reason != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": r.content})
+    if r is None or r.stop_reason == "refusal":
+        return None
+    text = "".join(b.text for b in r.content if b.type == "text")
+    found = re.findall(r"\{[^{}]*\"stranica\"[^{}]*\}", text)
+    if not found:
+        log(f"AI nije vratio stranicu: {text[-200:]!r}")
+        return None
+    data = json.loads(found[-1])
+    page = (data.get("stranica") or "").strip()
+    if not data.get("sigurno") or not page.startswith("http") or "gstore.rs" in page:
+        log(f"Nema sigurne zvanične stranice ({page or '-'}).")
+        return None
+    return page
+
+
+def _slike_sa_stranice(page: str) -> list[str]:
+    """og:image pa ostale velike slike sa stranice proizvođača."""
+    from urllib.parse import urljoin
+    r = requests.get(page, headers=UA, timeout=30)
+    r.raise_for_status()
+    t = r.text
+    urls: list[str] = []
+    for pat in (r'<meta[^>]+(?:property|name)=["\'](?:og:image(?::secure_url)?|twitter:image)["\'][^>]*content=["\']([^"\']+)',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:property|name)=["\'](?:og:image|twitter:image)["\']',
+                r'(?:src|data-src|data-original|href)=["\']([^"\'\s]+?\.(?:jpe?g|png|webp)(?:\?[^"\'\s]*)?)["\']'):
+        for u in re.findall(pat, t, re.I):
+            u = urljoin(page, html.unescape(u.strip()))
+            low = u.lower()
+            if u.startswith("http") and u not in urls and not any(
+                    w in low for w in ("icon", "sprite", "logo", "favicon", "banner", "share", "avatar", "flag")):
+                urls.append(u)
+    return urls
+
+
+def nadji_zvanicnu_sliku(prod: dict) -> tuple[str, Image.Image] | None:
+    """Zvanična slika proizvoda: AI nađe stranicu proizvođača, mi sa nje uzmemo slike
+    i prva koja prođe AI proveru (prikazuje baš ovaj artikal) se koristi. Inače None."""
     if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
         return None
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"].strip())
-        prompt = (
-            f"Proizvod: \"{prod['name']}\" (brend: {prod.get('brand') or 'nepoznat'}, "
-            f"kategorija: {prod.get('kategorija_naziv') or '?'}).\n"
-            "Pronađi ZVANIČNU fotografiju baš ovog proizvoda (tačno ovaj model/varijanta, ne sličan model, ne drugu boju) "
-            "na zvaničnom sajtu proizvođača ili njegovom zvaničnom CDN-u za slike. "
-            "Najbolje je slika samog proizvoda na beloj ili providnoj pozadini, bez teksta, dovoljno velika (bar 500 px). "
-            "Ne koristi slike sa prodavnica, marketplace-a, foruma, YouTube-a ni sa gstore.rs.\n"
-            "Link mora biti DIREKTAN link do slike (.jpg, .jpeg, .png ili .webp), koji si video u sadržaju zvanične stranice.\n"
-            "Na kraju odgovora napiši tačno jedan red u obliku JSON: "
-            "{\"url\": \"<direktan link ili prazno>\", \"sigurno\": true/false, \"izvor\": \"<stranica gde je slika>\"}. "
-            "Ako nisi potpuno siguran da je to zvanična slika baš ovog proizvoda, stavi sigurno: false."
-        )
-        messages = [{"role": "user", "content": prompt}]
-        tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 4},
-                 {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 4}]
-        for _ in range(4):  # pause_turn: nastavi dok ne završi
-            r = client.beta.messages.create(
-                model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-5"),
-                max_tokens=8000,
-                output_config={"effort": "low"},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                tools=tools,
-                messages=messages,
-            )
-            if r.stop_reason != "pause_turn":
-                break
-            messages.append({"role": "assistant", "content": r.content})
-        if r.stop_reason == "refusal":
+        page = _ai_zvanicna_stranica(prod)
+        if not page:
             return None
-        text = "".join(b.text for b in r.content if b.type == "text")
-        found = re.findall(r"\{[^{}]*\"url\"[^{}]*\}", text)
-        if not found:
-            return None
-        data = json.loads(found[-1])
-        url = (data.get("url") or "").strip()
-        if not data.get("sigurno") or not url.startswith("http") or "gstore.rs" in url:
-            log(f"Zvanična slika nije pouzdano pronađena za: {prod['name']}")
-            return None
-        log(f"Zvanična slika: {url} (izvor: {data.get('izvor', '?')})")
-        return url
+        cands = _slike_sa_stranice(page)
+        log(f"Zvanična stranica: {page} ({len(cands)} slika)")
+        for u in cands[:6]:
+            img = load_valid_image(u)
+            if img is not None and ai_slika_odgovara(prod["name"], img):
+                log(f"Zvanična slika: {u}")
+                return u, img
+        log("Na zvaničnoj stranici nema slike koja sigurno prikazuje ovaj artikal.")
     except Exception as e:
         log(f"Pretraga zvanične slike nije uspela ({e}).")
-        return None
-
+    return None
 
 _REMBG = None
 
@@ -1025,9 +1056,9 @@ def load_product(url: str, image_url: str = "") -> dict:
     if image_url:  # jednokratno: slika sa drugog mesta (npr. kad je slika na sajtu pogrešna)
         prod["image"] = image_url.strip()
     elif load_json(CONFIG_FILE, {}).get("zvanicna_slika", True):
-        official = nadji_zvanicnu_sliku(prod)
-        if official and load_valid_image(official) is not None:
-            prod["image"] = official
+        found = nadji_zvanicnu_sliku(prod)
+        if found:
+            prod["image"] = found[0]
     prod["_img"] = load_valid_image(prod["image"])
     if prod["_img"] is None:
         raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {url}")
