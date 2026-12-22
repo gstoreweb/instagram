@@ -18,6 +18,7 @@ Sva polja osim "url" su opciona:
 - opis        tekst umesto opisa sa sajta
 - dodatak     tekst koji se dodaje ispod opisa
 - naziv       naziv umesto naziva sa sajta
+- slika       link do druge slike proizvoda (kad je slika na sajtu pogresna)
 - proba       true = samo napravi slike (Actions -> Artifacts), nista ne objavljuje
 
 Cim se fajl sacuva (Commit), post i Story se objave za par minuta, a fajl se automatski brise.

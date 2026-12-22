@@ -952,10 +952,12 @@ def apply_overrides(prod: dict, job: dict) -> dict:
     return prod
 
 
-def load_product(url: str) -> dict:
+def load_product(url: str, image_url: str = "") -> dict:
     prod = fetch_product(url)
     if not prod:
         raise SystemExit(f"Ne mogu da pročitam proizvod: {url}")
+    if image_url:  # jednokratno: slika sa drugog mesta (npr. kad je slika na sajtu pogrešna)
+        prod["image"] = image_url.strip()
     prod["_img"] = load_valid_image(prod["image"])
     if prod["_img"] is None:
         raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {url}")
@@ -1028,7 +1030,7 @@ def run_jobs(cfg: dict, state: dict, dry_run: bool) -> bool:
         log(f"Jednokratni post: {f.name} -> {job.get('url')}")
         test = dry_run or bool(job.get("proba"))
         try:
-            prod = apply_overrides(load_product(job["url"]), job)
+            prod = apply_overrides(load_product(job["url"], job.get("slika", "")), job)
             ok = publish(prod, cfg, state, test, "jednokratno")
             if ok and test and not dry_run:  # proba: slike u folder proba/ da se pregledaju
                 pdir = ROOT / "proba"
