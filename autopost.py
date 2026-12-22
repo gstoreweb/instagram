@@ -210,6 +210,9 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
         if prod["_img"] is None:
             log(f"Preskačem (nema prave slike): {prod['url']}")
             return False
+        if not ai_slika_odgovara(prod["name"], prod["_img"]):
+            log(f"Preskačem (slika ne odgovara artiklu – greška na sajtu): {prod['url']} slika: {prod['image']}")
+            return False
         return True
 
     # 1) Ručno izabrani proizvodi imaju prednost (jedan URL po redu)
@@ -237,7 +240,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
             except requests.RequestException:
                 continue
             if ok(prod, False, need_sale):
-                log(f"Izabran proizvod ({label}): {u}")
+                log(f"Izabran proizvod ({label}): {u}  slika: {prod['image']}")
                 return prod
             time.sleep(0.3)
         return None
@@ -436,6 +439,45 @@ def load_valid_image(url: str) -> Image.Image | None:
     if content < 0.03:
         return None  # skoro prazna (bela) slika
     return img
+
+
+def ai_slika_odgovara(name: str, img: Image.Image) -> bool:
+    """Proverava (Claude) da li slika zaista prikazuje proizvod iz naziva.
+    Sajt ponekad ima pogrešnu sliku (npr. laptop kod filtera za prečišćivač).
+    Bez ključa ili ako provera ne uspe, vraća True da ne blokira objavu."""
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        return True
+    try:
+        import base64
+        import anthropic
+        small = img.convert("RGB")
+        small.thumbnail((512, 512))
+        buf = io.BytesIO()
+        small.save(buf, "JPEG", quality=85)
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"].strip())
+        r = client.beta.messages.create(
+            model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-5"),
+            max_tokens=1000,
+            output_config={"effort": "low"},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": base64.standard_b64encode(buf.getvalue()).decode()}},
+                {"type": "text", "text": (
+                    f"Ovo je slika iz web prodavnice za artikal: \"{name}\".\n"
+                    "Da li slika prikazuje taj artikal (ili njegovo pakovanje)? Ako prikazuje neki potpuno drugi "
+                    "proizvod, zamensku sliku, logo ili tekst umesto proizvoda, odgovor je NE. "
+                    "Odgovori samo jednom rečju: DA ili NE.")},
+            ]}],
+        )
+        text = "".join(b.text for b in r.content if b.type == "text").strip().upper()
+        if r.stop_reason != "refusal" and text.startswith("NE"):
+            return False
+        return True
+    except Exception as e:
+        log(f"AI provera slike nije uspela ({e}), nastavljam.")
+        return True
 
 
 _REMBG = None
@@ -917,6 +959,8 @@ def load_product(url: str) -> dict:
     prod["_img"] = load_valid_image(prod["image"])
     if prod["_img"] is None:
         raise SystemExit(f"Proizvod nema pravu sliku, ne objavljujem: {url}")
+    if not ai_slika_odgovara(prod["name"], prod["_img"]):
+        raise SystemExit(f"Slika na sajtu ne odgovara artiklu ({prod['image']}), ne objavljujem: {url}")
     prod["kind"] = "akcija" if prod["old_price"] else "novo"
     return prod
 
