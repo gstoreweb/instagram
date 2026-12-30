@@ -8,11 +8,11 @@ jobs:
           python3 - <<'PY'
           import requests, re
           s=requests.Session(); s.headers["User-Agent"]="Mozilla/5.0"
-          r=s.get("https://www.gstore.rs/sortiranje/news",timeout=30); print("sort",r.status_code,r.url)
-          for p in [1,2,3,5,10]:
-              r=s.get(f"https://www.gstore.rs/svi-artikli?page={p}",timeout=30)
-              f=list(dict.fromkeys(re.findall(r'https://www\.gstore\.rs/artikal/[a-z0-9-]+', r.text)))
-              print("page",p,r.status_code,r.url,len(f),f[:2])
-              if p==1:
-                  print(sorted(set(re.findall(r'href=["\']([^"\']*(?:page|strana)[^"\']*)["\']', r.text)))[:20])
+          for u in ["https://www.gstore.rs/svi-artikli","https://www.gstore.rs/akcija","https://www.gstore.rs/"]:
+              r=s.get(u,timeout=30); t=r.text
+              print("URL",u,r.status_code,r.url,len(t), re.search(r"<title>(.*?)</title>",t,re.S).group(1).strip()[:80] if "<title>" in t else "")
+              print("ART",len(re.findall(r'/artikal/',t)), sorted(set(re.findall(r'href=["\']([^"\']+)["\']',t)))[:0])
+              hrefs=sorted(set(re.findall(r'href=["\']https://www\.gstore\.rs/([^"\'/?#]+)',t)))
+              print("TOP",hrefs[:60])
+              i=t.find("artikal"); print("SNIP",repr(t[max(0,i-300):i+300]))
           PY
