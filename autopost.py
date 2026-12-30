@@ -186,6 +186,23 @@ def list_urls(path: str, pages: int) -> list[str]:
     return urls
 
 
+def newest_urls(n_sitemaps: int = 3) -> list[str]:
+    """Najnoviji artikli iz sitemap-a (lista /svi-artikli na sajtu više ne prikazuje artikle).
+    Broj slike artikla raste sa svakim novim artiklom, pa je veći broj = noviji artikal.
+    Artikli bez prave slike se odmah izbacuju."""
+    subs = sitemap_urls()
+    items: list[tuple[int, str]] = []
+    for sm in subs[-n_sitemaps:]:
+        t = requests.get(sm, headers=UA, timeout=60).text
+        for block in re.findall(r"<url>(.*?)</url>", t, re.S):
+            loc = re.search(r"<loc>\s*(https://www\.gstore\.rs/artikal/[^<\s]+)\s*</loc>", block)
+            img = re.search(r"/images/products/big/(\d+)\.", block)
+            if loc and img:
+                items.append((int(img.group(1)), loc.group(1)))
+    items.sort(reverse=True)
+    return list(dict.fromkeys(u for _, u in items))
+
+
 _PRETRAGE = {"broj": 0}  # koliko puta je tražena zvanična slika u ovom pokretanju (trošak)
 
 
@@ -272,7 +289,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 random.shuffle(urls)
                 prod = try_urls(urls, True, "akcija")
             else:
-                urls = list_urls("/svi-artikli", 40)[int(cfg.get("najnoviji_preskoci_prvih", 100)):]
+                urls = newest_urls()[int(cfg.get("najnoviji_preskoci_prvih", 100)):][:600]
                 log(f"Najnoviji artikli: {len(urls)} kandidata (posle preskakanja prvih)")
                 if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
                     random.shuffle(urls)
