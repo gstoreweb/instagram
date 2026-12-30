@@ -1,0 +1,18 @@
+name: dijagnostika
+on: workflow_dispatch
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import requests, re
+          s=requests.Session(); s.headers["User-Agent"]="Mozilla/5.0"
+          r=s.get("https://www.gstore.rs/sortiranje/news",timeout=30); print("sort",r.status_code,r.url)
+          for p in [1,2,3,5,10]:
+              r=s.get(f"https://www.gstore.rs/svi-artikli?page={p}",timeout=30)
+              f=list(dict.fromkeys(re.findall(r'https://www\.gstore\.rs/artikal/[a-z0-9-]+', r.text)))
+              print("page",p,r.status_code,r.url,len(f),f[:2])
+              if p==1:
+                  print(sorted(set(re.findall(r'href=["\']([^"\']*(?:page|strana)[^"\']*)["\']', r.text)))[:20])
+          PY
