@@ -190,7 +190,7 @@ _PRETRAGE = {"broj": 0}  # koliko puta je tražena zvanična slika u ovom pokret
 
 
 def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False,
-                 avoid_cats: set[str] | None = None) -> dict | None:
+                 avoid_cats: set[str] | None = None, strict_kind: bool = False) -> dict | None:
     """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
@@ -212,9 +212,10 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 return False
         if official:
             # svaki post sa zvaničnom slikom proizvođača; ako je nema ili nije sigurno -> sledeći artikal
-            if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 10)):
-                return False
-            _PRETRAGE["broj"] += 1
+            if prod["url"] not in _ZVANICNE:
+                if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 10)):
+                    return False
+                _PRETRAGE["broj"] += 1
             found = nadji_zvanicnu_sliku(prod)
             if not found:
                 log(f"Preskačem (nema sigurne zvanične slike): {prod['url']}")
@@ -262,6 +263,8 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
 
     # 2) Akcija ili najnoviji artikli, naizmenično
     order = ["akcija", "novo"] if kind == "akcija" else ["novo", "akcija"]
+    if strict_kind:  # samo traženi tip (naizmeničnost akcija / sa cenom je važnija od svega)
+        order = order[:1]
     for k in order:
         try:
             if k == "akcija":
@@ -270,6 +273,7 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 prod = try_urls(urls, True, "akcija")
             else:
                 urls = list_urls("/svi-artikli", 40)[int(cfg.get("najnoviji_preskoci_prvih", 100)):]
+                log(f"Najnoviji artikli: {len(urls)} kandidata (posle preskakanja prvih)")
                 if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
                     random.shuffle(urls)
                 # mnogo najnovijih je na akciji ili nije na stanju -> gledamo dublje u listu
@@ -282,6 +286,8 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
             return prod
         log(f"Na listi '{k}' nema odgovarajućeg proizvoda, probam dalje.")
 
+    if strict_kind:
+        return None
     # 3) Rezerva: nasumično sa sajta
     prod = try_urls(random_product_urls(), False, "nasumično", 80)
     if prod:
@@ -556,7 +562,16 @@ def _slike_sa_stranice(page: str) -> list[str]:
     return urls
 
 
+_ZVANICNE: dict = {}
+
+
 def nadji_zvanicnu_sliku(prod: dict) -> tuple[str, Image.Image] | None:
+    if prod["url"] not in _ZVANICNE:  # ista pretraga se ne plaća dva puta u istom pokretanju
+        _ZVANICNE[prod["url"]] = _nadji_zvanicnu_sliku(prod)
+    return _ZVANICNE[prod["url"]]
+
+
+def _nadji_zvanicnu_sliku(prod: dict) -> tuple[str, Image.Image] | None:
     """Zvanična slika proizvoda: AI nađe stranicu proizvođača, mi sa nje uzmemo slike
     i prva koja prođe AI proveru (prikazuje baš ovaj artikal) se koristi. Inače None."""
     if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
@@ -1208,8 +1223,6 @@ def main() -> None:
     last_kind = regular[-1].get("tip") if regular else "akcija"
     kind = "novo" if last_kind == "akcija" else "akcija"
     log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
-    if args.dry_run:
-        kind = random.choice(["novo", "akcija"])
     # Rotacija kategorija: svaki post iz kategorije koja nije bila u ovom krugu.
     # Krug = poslednji postovi unazad dok se kategorija ne ponovi.
     round_cats: list[str] = []
@@ -1222,10 +1235,24 @@ def main() -> None:
         round_cats.append(c)
     if round_cats:
         log(f"Kategorije u ovom krugu (preskačem ih): {', '.join(round_cats)}")
-    prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats=set(round_cats))
-    if not prod and round_cats:
-        log("Sve dostupne kategorije su prođene – krećem novi krug (samo ne ista kao prethodna).")
-        prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats={round_cats[0]})
+    # Redosled važnosti: 1) naizmenično akcija / sa cenom, 2) rotacija kategorija.
+    last_cat = {round_cats[0]} if round_cats else set()
+    prod = None
+    seen = set()
+    for strict, avoid, note in (
+            (True, set(round_cats), ""),
+            (True, last_cat, "Za ovaj tip nema artikla iz nove kategorije – krećem novi krug kategorija."),
+            (False, set(round_cats), "Za ovaj tip nema nijednog artikla – uzimam drugi tip."),
+            (False, last_cat, "Krećem novi krug kategorija, bilo koji tip.")):
+        key = (strict, frozenset(avoid))
+        if key in seen:
+            continue
+        seen.add(key)
+        if note:
+            log(note)
+        prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats=avoid, strict_kind=strict)
+        if prod:
+            break
     if not prod:
         raise SystemExit("Nisam našao odgovarajući proizvod (na stanju, sa slikom, neobjavljen).")
     log(f"Kategorija: {prod.get('kategorija_naziv') or '?'}")
