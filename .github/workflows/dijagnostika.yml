@@ -8,10 +8,16 @@ jobs:
           python3 - <<'PY'
           import requests, re
           s=requests.Session(); s.headers["User-Agent"]="Mozilla/5.0"
-          print("sort", s.get("https://www.gstore.rs/sortiranje/news",timeout=30).status_code)
-          for c in ["bela-tehnika","rasveta","laptopovi-i-oprema"]:
-              for p in [1,2,4]:
-                  r=s.get(f"https://www.gstore.rs/{c}?page={p}",timeout=30)
-                  f=list(dict.fromkeys(re.findall(r'https://www\.gstore\.rs/artikal/[a-z0-9-]+', r.text)))
-                  print("CAT",c,p,r.status_code,len(f),f[:3])
+          s.get("https://www.gstore.rs/sortiranje/news",timeout=30)
+          r=s.get("https://www.gstore.rs/komponente-i-mrezna-oprema/komponente/hladnjaci?page=1",timeout=30)
+          print("LEAF",r.status_code,len(set(re.findall(r'https://www\.gstore\.rs/artikal/[a-z0-9-]+', r.text))))
+          r=s.get("https://www.gstore.rs/bela-tehnika",timeout=30)
+          print("SUBS",sorted(set(re.findall(r'href=["\']https://www\.gstore\.rs/(bela-tehnika/[^"\'?#]+)',r.text)))[:15])
+          sm=s.get("https://www.gstore.rs/sitemap.xml",timeout=30).text
+          locs=re.findall(r"<loc>\s*(.*?)\s*</loc>",sm); print("SMIDX",len(locs),locs[:5], "lastmod" in sm)
+          for l in locs[:3]:
+              t=s.get(l,timeout=60).text
+              print("SM",l,len(re.findall("<loc>",t)),"artikal" in t, re.findall(r"<url>.*?</url>",t,re.S)[:2])
+          r=s.get("https://www.gstore.rs/",timeout=30).text
+          for h in re.findall(r"<h[1-4][^>]*>([^<]{3,60})</h[1-4]>",r)[:20]: print("H",h.strip())
           PY
