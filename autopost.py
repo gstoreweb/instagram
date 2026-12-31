@@ -203,11 +203,27 @@ def newest_urls(n_sitemaps: int = 3) -> list[str]:
     return list(dict.fromkeys(u for _, u in items))
 
 
+NOT_CATEGORY = {"images", "files", "css", "js", "public", "artikal", "sortiranje", "limit", "prikaz", "filter-lager",
+                "blog", "tip", "brendovi", "akcija", "svi-artikli", "korpa", "prijava", "registracija", "kontakt"}
+
+
+def leaf_categories() -> list[str]:
+    """Krajnje kategorije iz menija sajta, npr. 'kucni-aparati/usisivaci/standardni-usisivaci'."""
+    t = requests.get(SITE + "/", headers=UA, timeout=30).text
+    paths = set()
+    for p in re.findall(r'href=["\']https://www\.gstore\.rs/([a-z0-9-]+(?:/[a-z0-9-]+)+)/?["\'?#]', t):
+        if p.split("/")[0] not in NOT_CATEGORY:
+            paths.add(p)
+    return sorted(p for p in paths if not any(o.startswith(p + "/") for o in paths))
+
+
 _PRETRAGE = {"broj": 0}  # koliko puta je tražena zvanična slika u ovom pokretanju (trošak)
 
 
 def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False,
-                 avoid_cats: set[str] | None = None, strict_kind: bool = False) -> dict | None:
+                 avoid_cats: set[str] | None = None, strict_kind: bool = False,
+                 avoid_top: str = "") -> dict | None:
+    """avoid_cats: krajnje kategorije koje su već bile u ovom krugu; avoid_top: glavna kategorija prethodnog posta."""
     """kind: 'novo' (najnoviji artikli) ili 'akcija'."""
     ignore = [w.lower() for w in cfg.get("ignorisi_reci", [])]
     only_stock = cfg.get("samo_proizvodi_na_stanju", True)
@@ -217,7 +233,9 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
         if not prod or prod["url"] in posted:
             return False
         if not from_list:  # ručno izabrane objavljujemo bez ovih filtera
-            if avoid_cats and prod.get("kategorija") in avoid_cats:
+            if avoid_cats and prod.get("podkategorija") in avoid_cats:
+                return False
+            if avoid_top and prod.get("kategorija") == avoid_top:
                 return False
             if only_stock and not prod["in_stock"]:
                 return False
@@ -289,12 +307,20 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 random.shuffle(urls)
                 prod = try_urls(urls, True, "akcija")
             else:
-                urls = newest_urls()[int(cfg.get("najnoviji_preskoci_prvih", 100)):][:600]
-                log(f"Najnoviji artikli: {len(urls)} kandidata (posle preskakanja prvih)")
-                if randomize:  # proba: svaki put drugi artikal, da se vidi raznovrsnost
-                    random.shuffle(urls)
-                # mnogo najnovijih je na akciji ili nije na stanju -> gledamo dublje u listu
-                prod = try_urls(urls, None, "najnovije", limit=250)
+                # artikal sa cenom: iz krajnje kategorije koja još nije bila u ovom krugu
+                leaves = [c for c in leaf_categories()
+                          if c not in (avoid_cats or set()) and c.split("/")[0] != avoid_top]
+                random.shuffle(leaves)
+                log(f"Krajnjih kategorija za izbor: {len(leaves)}")
+                prod = None
+                for leaf in leaves[:25]:
+                    if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 10)):
+                        break
+                    urls = list_urls("/" + leaf, 2)
+                    if urls:
+                        prod = try_urls(urls, None, f"kategorija {leaf}", limit=15)
+                    if prod:
+                        break
         except requests.RequestException as e:
             log(f"Lista {k} nije dostupna: {e}")
             prod = None
@@ -1142,6 +1168,7 @@ def publish(prod: dict, cfg: dict, state: dict, dry_run: bool, kind: str, extra_
         "naziv": prod["name"],
         "tip": kind,
         "kategorija": prod.get("kategorija", ""),
+        "podkategorija": prod.get("podkategorija", ""),
         "post_id": post_id,
         "story_id": story_id,
         "fb_post_id": fb_post,
@@ -1240,34 +1267,36 @@ def main() -> None:
     last_kind = regular[-1].get("tip") if regular else "akcija"
     kind = "novo" if last_kind == "akcija" else "akcija"
     log(f"Ovaj put biram: {'AKCIJA' if kind == 'akcija' else 'najnoviji artikli'}")
-    # Rotacija kategorija: svaki post iz kategorije koja nije bila u ovom krugu.
-    # Krug = poslednji postovi unazad dok se kategorija ne ponovi.
+    # Rotacija kategorija: svaki post iz krajnje kategorije koja nije bila u ovom krugu,
+    # i nikad ista glavna kategorija kao prethodni post. Krug = postovi unazad dok se kategorija ne ponovi.
     round_cats: list[str] = []
     for o in reversed(regular):
-        c = o.get("kategorija")
+        c = o.get("podkategorija")
         if not c:
             continue
         if c in round_cats:
             break
         round_cats.append(c)
-    if round_cats:
-        log(f"Kategorije u ovom krugu (preskačem ih): {', '.join(round_cats)}")
+    last_top = regular[-1].get("kategorija", "") if regular else ""
+    last_leaf = {round_cats[0]} if round_cats else set()
+    log(f"Prethodna glavna kategorija: {last_top or '-'}; krajnje kategorije u ovom krugu: {len(round_cats)}")
     # Redosled važnosti: 1) naizmenično akcija / sa cenom, 2) rotacija kategorija.
-    last_cat = {round_cats[0]} if round_cats else set()
     prod = None
     seen = set()
-    for strict, avoid, note in (
-            (True, set(round_cats), ""),
-            (True, last_cat, "Za ovaj tip nema artikla iz nove kategorije – krećem novi krug kategorija."),
-            (False, set(round_cats), "Za ovaj tip nema nijednog artikla – uzimam drugi tip."),
-            (False, last_cat, "Krećem novi krug kategorija, bilo koji tip.")):
-        key = (strict, frozenset(avoid))
+    for strict, avoid, top, note in (
+            (True, set(round_cats), last_top, ""),
+            (True, set(), last_top, "Sve kategorije su prođene – krećem novi krug kategorija."),
+            (True, last_leaf, "", "Nema artikla iz druge glavne kategorije – samo ne ista krajnja kategorija."),
+            (False, set(round_cats), last_top, "Za ovaj tip nema nijednog artikla – uzimam drugi tip."),
+            (False, set(), "", "Bilo koji artikal.")):
+        key = (strict, frozenset(avoid), top)
         if key in seen:
             continue
         seen.add(key)
         if note:
             log(note)
-        prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats=avoid, strict_kind=strict)
+        prod = pick_product(cfg, posted, kind, randomize=args.dry_run, avoid_cats=avoid,
+                            strict_kind=strict, avoid_top=top)
         if prod:
             break
     if not prod:
