@@ -237,6 +237,9 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                 return False
             if avoid_top and prod.get("kategorija") == avoid_top:
                 return False
+            if any((prod.get("podkategorija") or "").startswith(e.strip("/"))
+                   for e in cfg.get("izuzete_kategorije", [])):
+                return False
             if only_stock and not prod["in_stock"]:
                 return False
             if any(w in prod["name"].lower() for w in ignore):
@@ -248,9 +251,12 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
         if official:
             # svaki post sa zvaničnom slikom proizvođača; ako je nema ili nije sigurno -> sledeći artikal
             if prod["url"] not in _ZVANICNE:
-                if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 10)):
+                if _PRETRAGE["broj"] >= int(cfg.get("max_pretraga_slike", 12)):
+                    return False
+                if _PRETRAGE.get("kategorija", 0) >= 2:
                     return False
                 _PRETRAGE["broj"] += 1
+                _PRETRAGE["kategorija"] = _PRETRAGE.get("kategorija", 0) + 1
             found = nadji_zvanicnu_sliku(prod)
             if not found:
                 log(f"Preskačem (nema sigurne zvanične slike): {prod['url']}")
@@ -305,11 +311,14 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
             if k == "akcija":
                 urls = list_urls("/akcija", 10)
                 random.shuffle(urls)
+                _PRETRAGE["kategorija"] = -99
                 prod = try_urls(urls, True, "akcija")
             else:
                 # artikal sa cenom: iz krajnje kategorije koja još nije bila u ovom krugu
+                excluded = [e.strip("/") for e in cfg.get("izuzete_kategorije", [])]
                 leaves = [c for c in leaf_categories()
-                          if c not in (avoid_cats or set()) and c.split("/")[0] != avoid_top]
+                          if c not in (avoid_cats or set()) and c.split("/")[0] != avoid_top
+                          and not any(c == e or c.startswith(e + "/") for e in excluded)]
                 random.shuffle(leaves)
                 log(f"Krajnjih kategorija za izbor: {len(leaves)}")
                 prod = None
@@ -318,6 +327,8 @@ def pick_product(cfg: dict, posted: set[str], kind: str, randomize: bool = False
                         break
                     urls = list_urls("/" + leaf, 2)
                     if urls:
+                        # najviše 2 pretrage zvanične slike po kategoriji, pa sledeća kategorija
+                        _PRETRAGE["kategorija"] = 0
                         prod = try_urls(urls, None, f"kategorija {leaf}", limit=15)
                     if prod:
                         break
